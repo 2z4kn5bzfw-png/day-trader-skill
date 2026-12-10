@@ -44,7 +44,7 @@ class Repo(unittest.TestCase):
 
     def test_root_layout(self):
         root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git"))
-        self.assertEqual(root, sorted([".claude", ".claude-plugin", "LICENSE", "README.md", "tests"]
+        self.assertEqual(root, sorted([".claude", ".claude-plugin", "CLAUDE.md", "LICENSE", "README.md", "tests"]
                                       + list(ROOT_SKILLS)))
 
     def test_frontmatter_name_and_description(self):
