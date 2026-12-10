@@ -18,5 +18,8 @@
     "opening-range-breakout",
     "paper-trading"
   ],
-  "skills": "./"
+  "skills": [
+    "./",
+    "./.claude/skills/"
+  ]
 }

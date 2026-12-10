@@ -44,7 +44,7 @@ plain `/trader-scanner`:
 
 ```bash
 git clone https://github.com/Jakeschincariol/day-trader-skill.git
-cp -r day-trader-skill/trader-* ~/.claude/skills/
+cp -r day-trader-skill/trader-broker day-trader-skill/.claude/skills/trader-* ~/.claude/skills/
 ```
 
 Project-local instead of global: copy the same folders into your repo's

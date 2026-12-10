@@ -3,7 +3,7 @@ import os
 import re
 import unittest
 
-from _load import ROOT
+from _load import ROOT, SKILLS_DIR, ROOT_SKILLS, skill_dir
 
 # v2, the day-trading pack: the eleven folders the reel's repo card shows
 SKILLS = ["trader-scanner", "trader-news", "trader-entry", "trader-exit", "trader-timemachine",
@@ -33,18 +33,23 @@ def every_text_file():
 
 
 class Repo(unittest.TestCase):
-    def test_eleven_skill_folders_at_the_root(self):
-        found = sorted(d for d in os.listdir(ROOT)
-                       if os.path.isfile(os.path.join(ROOT, d, "SKILL.md")))
-        self.assertEqual(found, sorted(SKILLS))
+    def test_eleven_skill_folders(self):
+        # trader-broker stays at the root, the other ten live in .claude/skills/
+        at_root = sorted(d for d in os.listdir(ROOT)
+                         if os.path.isfile(os.path.join(ROOT, d, "SKILL.md")))
+        self.assertEqual(at_root, sorted(ROOT_SKILLS))
+        in_skills = sorted(d for d in os.listdir(SKILLS_DIR)
+                           if os.path.isfile(os.path.join(SKILLS_DIR, d, "SKILL.md")))
+        self.assertEqual(in_skills, sorted(s for s in SKILLS if s not in ROOT_SKILLS))
 
-    def test_root_matches_the_reel(self):
+    def test_root_layout(self):
         root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git"))
-        self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "tests"] + SKILLS))
+        self.assertEqual(root, sorted([".claude", ".claude-plugin", "LICENSE", "README.md", "tests"]
+                                      + list(ROOT_SKILLS)))
 
     def test_frontmatter_name_and_description(self):
         for s in SKILLS:
-            fm, text = frontmatter(os.path.join(ROOT, s, "SKILL.md"))
+            fm, text = frontmatter(os.path.join(skill_dir(s), "SKILL.md"))
             self.assertIn("name: %s\n" % s, fm + "\n", s)
             self.assertRegex(fm, r"description: ", s)
             self.assertGreater(len(fm), 200, "%s description is too thin" % s)
@@ -52,7 +57,7 @@ class Repo(unittest.TestCase):
 
     def test_order_path_skills_carry_the_safety_rule(self):
         for s in ORDER_PATH:
-            _, text = frontmatter(os.path.join(ROOT, s, "SKILL.md"))
+            _, text = frontmatter(os.path.join(skill_dir(s), "SKILL.md"))
             low = " ".join(text.lower().split())
             self.assertIn("not financial advice", low, s)
             self.assertIn("yes", low, s)
@@ -61,7 +66,7 @@ class Repo(unittest.TestCase):
         with open(os.path.join(ROOT, ".claude-plugin", "plugin.json")) as fh:
             plugin = json.load(fh)
         self.assertEqual(plugin["name"], "day-trader-skill")
-        self.assertEqual(plugin["skills"], "./")
+        self.assertEqual(plugin["skills"], ["./", "./.claude/skills/"])
         self.assertEqual(plugin["description"], ABOUT)
         with open(os.path.join(ROOT, ".claude-plugin", "marketplace.json")) as fh:
             market = json.load(fh)
@@ -103,7 +108,7 @@ class Repo(unittest.TestCase):
     def test_every_tool_runs_on_python_3_8(self):
         # no 3.9+ only modules or syntax in the tools (the README promises 3.8)
         for s in SKILLS:
-            folder = os.path.join(ROOT, s)
+            folder = os.path.join(skill_dir(s))
             for f in os.listdir(folder):
                 if not f.endswith(".py"):
                     continue
@@ -119,7 +124,7 @@ class Repo(unittest.TestCase):
                         self.assertNotIn(bad, src, "%s/%s" % (s, f))
 
     def test_day_trading_limits_ship_in_the_example_config(self):
-        with open(os.path.join(ROOT, "trader-budget", "config.example.json")) as fh:
+        with open(os.path.join(skill_dir("trader-budget"), "config.example.json")) as fh:
             cfg = json.load(fh)
         for k in ("max_loss_per_trade_usd", "max_daily_loss_usd", "max_trades_per_day",
                   "min_reward_risk", "require_stop", "no_entries_after", "flat_by"):
@@ -129,7 +134,7 @@ class Repo(unittest.TestCase):
         self.assertIs(cfg.get("allow_margin", False), False)
 
     def test_paper_trading_is_the_default(self):
-        with open(os.path.join(ROOT, "trader-budget", "config.example.json")) as fh:
+        with open(os.path.join(skill_dir("trader-budget"), "config.example.json")) as fh:
             cfg = json.load(fh)
         self.assertIs(cfg["paper"], True)
         self.assertIs(cfg.get("allow_options", False), False)

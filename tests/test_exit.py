@@ -10,7 +10,7 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 from decimal import Decimal
 
-from _load import load, FIX, ROOT
+from _load import load, FIX, ROOT, skill_dir
 
 exitp = load("trader-exit", "exit")
 entry = load("trader-entry", "entry")
@@ -272,9 +272,9 @@ class Cli(unittest.TestCase):
 
 class SkillDoc(unittest.TestCase):
     def test_skill_md(self):
-        with open(os.path.join(ROOT, "trader-exit", "SKILL.md"), encoding="utf-8") as fh:
+        with open(os.path.join(skill_dir("trader-exit"), "SKILL.md"), encoding="utf-8") as fh:
             text = fh.read()
-        with open(os.path.join(ROOT, "trader-risk", "SKILL.md"), encoding="utf-8") as fh:
+        with open(os.path.join(skill_dir("trader-risk"), "SKILL.md"), encoding="utf-8") as fh:
             risk = fh.read()
         self.assertTrue(text.startswith("---\nname: trader-exit\n"))
         self.assertGreater(len(text.splitlines()), 60)
