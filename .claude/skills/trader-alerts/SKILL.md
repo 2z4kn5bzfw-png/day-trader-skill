@@ -13,7 +13,7 @@ description: >-
   "watch my stop", "watch my trade", "remind me to close by 3:55", "is the
   market open", "when does the market open", "get me a price", or right
   after /trader-exit writes a plan.
-argument-hint: "[ticker] [price]"
+argument-hint: "[ticker] [price] [--market xetra|euronext|lse|tse]"
 ---
 
 # trader-alerts
@@ -43,6 +43,34 @@ python3 "${CLAUDE_SKILL_DIR}/alerts.py" reset tsla-plan-stop
 
 `--now "2026-10-19 15:55"` pins the clock (New York time); `--offline DIR`
 reads saved quote files instead of the network.
+
+## Other exchanges
+
+`markets.py` knows five exchanges, each with its own time zone (with its own
+summer time), hours and 2026/2027 holidays:
+
+| market | tickers | local hours |
+| --- | --- | --- |
+| `nyse` | AAPL, BRK.B | 09:30-16:00 New York, early close 13:00 |
+| `xetra` | SAP.DE | 09:00-17:30 Frankfurt |
+| `euronext` | AIR.PA, ASML.AS | 09:00-17:30 Paris, half days 14:05 |
+| `lse` | VOD.L (pence) | 08:00-16:30 London, half days 12:30 |
+| `tse` | 7203.T | 09:00-11:30 and 12:30-15:30 Tokyo |
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" clock --market xetra
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" quote SAP.DE 7203.T VOD.L
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --symbol SAP.DE --stop 220
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --opening-bell --market tse
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --at 17:25 --market xetra --label "close SAP.DE"
+```
+
+Tickers keep their exchange suffix (SAP.DE goes to Yahoo as SAP.DE; only a
+US share class like BRK.B becomes BRK-B). A price alert on a non-US ticker
+follows its own exchange's clock; `--market` puts a time or opening-bell
+alert on another exchange's clock (`at` is then local time there). Plan
+alerts for a swing plan (`hold_days`) are the stop and the target with no
+date and no flat-by alert. The stooq source covers US tickers only.
 
 ## What it reads and writes
 

@@ -5,11 +5,11 @@ import unittest
 
 from _load import ROOT, SKILLS_DIR, ROOT_SKILLS, skill_dir
 
-# v2, the day-trading pack: the eleven folders the reel's repo card shows
+# v2, the day-trading pack: the eleven folders the reel's repo card shows, plus trader-journal
 SKILLS = ["trader-scanner", "trader-news", "trader-entry", "trader-exit", "trader-timemachine",
           "trader-risk", "trader-budget", "trader-broker", "trader-alerts", "trader-analyst",
-          "trader-pelosi"]
-ABOUT = ("11 Claude skills for day trading: scan thousands of charts, track breaking news, time every "
+          "trader-pelosi", "trader-journal"]
+ABOUT = ("12 Claude skills for day trading: scan thousands of charts, track breaking news, time every "
          "entry and exit, and replay every outcome before you risk a dollar.")
 # skills on the way to an order carry the safety block
 ORDER_PATH = ["trader-scanner", "trader-entry", "trader-exit", "trader-timemachine", "trader-budget",
@@ -43,7 +43,7 @@ class Repo(unittest.TestCase):
         self.assertEqual(in_skills, sorted(s for s in SKILLS if s not in ROOT_SKILLS))
 
     def test_root_layout(self):
-        root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git"))
+        root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git") and d != "trader")  # trader/: your data
         self.assertEqual(root, sorted([".claude", ".claude-plugin", "CLAUDE.md", "LICENSE", "README.md", "tests"]
                                       + list(ROOT_SKILLS)))
 

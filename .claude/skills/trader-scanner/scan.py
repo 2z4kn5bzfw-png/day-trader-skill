@@ -50,6 +50,14 @@ orb       Opening-range breakouts, 5-minute bars. The range is the first
           bar from 9:30 to the cutoff is there (a missing bar is a halt or no
           trades). Floors: --min-price 5 (last close), --min-volume 0.
 
+Index watchlists (watchlists/*.txt, refresh them from time to time):
+    python3 scan.py daily --index dax40        # also mdax, eurostoxx50, nikkei225
+    python3 scan.py daily --watchlist watchlists/nikkei225.txt --min-volume 500000
+With --index the price and volume floors default to 0 (index members are
+liquid, and prices are in EUR, GBp or JPY). Non-US tickers keep their
+exchange suffix (SAP.DE, 7203.T) and their daily bars are dated on their own
+exchange's calendar (markets.py). orb scans the NYSE session only.
+
 Bars: null closes are dropped, a bar off the 5-minute grid (the live tick,
 like 10:49:45) is dropped, and a bar counts only once it is complete
 (start + 5 minutes <= the clock). Times are New York (ET). --now pins the
@@ -78,6 +86,12 @@ import sys
 import time
 import urllib.error
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import markets  # noqa: E402  exchanges, clocks and calendars (a copy is in each skill that needs one)
+
+WATCHLISTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "watchlists")
+INDEXES = ("dax40", "mdax", "eurostoxx50", "nikkei225")
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 YAHOO_HOSTS = ("https://query2.finance.yahoo.com", "https://query1.finance.yahoo.com")
@@ -268,7 +282,7 @@ def yahoo_get(path):
 
 
 def to_yahoo(sym):
-    return sym.upper().replace(".", "-")
+    return markets.yahoo_symbol(sym)
 
 
 def spark_path(symbols, rng, interval):
@@ -495,18 +509,31 @@ def rsi(closes, n=14):
     return 100 - 100 / (1 + ag / al) if al else 100.0
 
 
-def daily_closes(series, now_utc):
+def daily_closes(series, now_utc, sym=None):
     """[(date, close)] of COMPLETE daily bars: null closes dropped, today's bar dropped
-    until the session closes, anything dated after the clock dropped."""
-    now = to_eastern(now_utc)
-    today = now.date()
-    s = session(today)
+    until the session closes, anything dated after the clock dropped. A non-US
+    ticker (sym) is dated and closed on its own exchange's clock and calendar."""
+    ex = markets.exchange_of(sym) if sym else "NYSE"
+    if ex and ex != "NYSE":
+        now = markets.to_local(ex, now_utc)
+        today = now.date()
+        s = markets.session(ex, today)
+
+        def day_of(ts):
+            return markets.to_local(ex, markets.utc_of(ts)).date()
+    else:
+        now = to_eastern(now_utc)
+        today = now.date()
+        s = session(today)
+
+        def day_of(ts):
+            return ts_to_eastern(ts).date()
     today_done = s is None or now.time() >= s[1]
     out = {}
     for ts, c in zip(series["t"], series["c"]):
         if c is None:
             continue
-        d = ts_to_eastern(ts).date()
+        d = day_of(ts)
         if d > today or (d == today and not today_done):
             continue
         out[d] = float(c)  # one bar a day: a late duplicate (the live tick) wins
@@ -548,7 +575,7 @@ def scan_daily(data, symbols, now_utc, min_price, min_volume):
         if not s:
             continue
         counts["fetched"] += 1
-        bars = daily_closes(s, now_utc)
+        bars = daily_closes(s, now_utc, sym)
         meta = s.get("meta") or {}
         price = meta.get("regularMarketPrice")
         if price is None and bars:
@@ -771,6 +798,8 @@ def fetch_spark(symbols, rng, interval, pause, a=None):
 def read_symbols(a, offline_syms=None):
     if a.symbols:
         syms = [s for s in re.split(r"[,\s]+", a.symbols.upper()) if s]
+    elif getattr(a, "index", None):
+        syms = symbols_from_file(os.path.join(WATCHLISTS, a.index + ".txt"))
     elif a.watchlist:
         syms = symbols_from_file(a.watchlist)
     elif offline_syms is not None and not a.universe:
@@ -924,7 +953,9 @@ def cmd_daily(a):
     else:
         print("No setups.")
     for h in hits[:a.show]:
-        print("  %-6s %10s  RSI %5.1f  %s" % (h["symbol"], money(h["price"]), h["rsi"],
+        cur = markets.currency_of(h["symbol"]) or "USD"
+        print("  %-7s %13s  RSI %5.1f  %s" % (h["symbol"], money(h["price"]) if cur == "USD" else
+                                              markets.money(h["price"], cur), h["rsi"],
                                               ", ".join(LABEL[t] for t in h["setups"])))
     if len(hits) > a.show:
         print("  ... and %d more in the watchlist (--show N for more)." % (len(hits) - a.show))
@@ -959,6 +990,11 @@ def cmd_orb(a):
                     raise ScanError("offline replay: give --at HH:MM or --now \"YYYY-MM-DD HH:MM\"")
     day, cutoff = orb_window(now, at, a.or_minutes, until, explicit_day)
     symbols = read_symbols(a, offline_syms)
+    foreign = [s for s in symbols if markets.exchange_of(s) != "NYSE"]
+    if foreign:
+        raise ScanError("orb scans the NYSE session only (9:30 New York); %s %s on another exchange: use "
+                        "scan.py daily for those" % (", ".join(foreign[:5]) + (" ..." if len(foreign) > 5 else ""),
+                                                      "is" if len(foreign) == 1 else "are"))
     confirm = None
     if not a.offline:
         today = to_eastern(parse_now(None)).date()
@@ -1042,10 +1078,13 @@ def main(argv=None):
         g = p.add_mutually_exclusive_group()
         g.add_argument("--symbols", help="comma-separated tickers instead of the universe")
         g.add_argument("--watchlist", metavar="FILE", help="a watchlist.json (hits) or a text file of tickers")
+        g.add_argument("--index", choices=INDEXES, help="a bundled index list (watchlists/<index>.txt)")
         p.add_argument("--universe", help="symbol list, one SYMBOL|Name a line (default %s)" % DEFAULT_UNIVERSE)
         p.add_argument("--limit", type=int, help="scan only the first N symbols")
-        p.add_argument("--min-price", type=float, default=min_price)
-        p.add_argument("--min-volume", type=int, default=min_volume)
+        p.add_argument("--min-price", type=float, default=None, help="default %s (0 with --index)" % _n(min_price))
+        p.add_argument("--min-volume", type=int, default=None,
+                       help="default %s (0 with --index)" % "{:,}".format(min_volume))
+        p.set_defaults(min_price_default=min_price, min_volume_default=min_volume)
         p.add_argument("--offline", metavar="PATH", help="fixture folder or file instead of the network")
         p.add_argument("--now", help='pretend it is this time ("2026-10-19 10:15" New York, or ...Z)')
         p.add_argument("--out", default="trader/watchlist.json")
@@ -1069,6 +1108,12 @@ def main(argv=None):
     if not a.cmd:
         ap.print_help()
         return 1
+    if a.cmd in ("daily", "orb"):
+        idx = bool(getattr(a, "index", None))
+        if a.min_price is None:
+            a.min_price = 0.0 if idx else a.min_price_default
+        if a.min_volume is None:
+            a.min_volume = 0 if idx else a.min_volume_default
     try:
         return {"universe": cmd_universe, "daily": cmd_daily, "orb": cmd_orb}[a.cmd](a)
     except ScanError as e:

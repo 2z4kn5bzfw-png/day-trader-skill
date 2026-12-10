@@ -78,6 +78,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import markets  # noqa: E402  exchanges, clocks, calendars, macro dates (a copy is in each skill that needs one)
+
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 PAUSE = 0.5          # seconds between requests: be polite to free endpoints
 BACKOFF = 5.0        # seconds to wait once after a 429
@@ -187,7 +190,7 @@ def clock24(minutes):
 
 def chart_url(sym, host="query2"):
     return "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=60d&interval=5m" % (
-        host, urllib.parse.quote(sym.upper().replace(".", "-")))
+        host, urllib.parse.quote(markets.yahoo_symbol(sym)))
 
 
 def _sleep(seconds):
@@ -200,15 +203,16 @@ def _get(url, timeout=20):
         return r.read().decode("utf-8", "replace")
 
 
-def fetch_chart(sym):
+def fetch_chart(sym, url_of=None):
     """One request for 60 days of 5-min bars. query2 first, one retry after a 429,
-    then query1 on 429 or 5xx."""
+    then query1 on 429 or 5xx. url_of(sym, host) picks another chart (the swing
+    replay's daily bars)."""
     last = None
     for n, host in enumerate(HOSTS):
         if n:
             _sleep(PAUSE)
         for attempt in (0, 1):
-            url = chart_url(sym, host)
+            url = (url_of or chart_url)(sym, host)
             try:
                 return _get(url)
             except urllib.error.HTTPError as e:
@@ -531,7 +535,7 @@ def load_plan(a, now_utc):
 def normalize_plan(raw, src="flags"):
     """A plan dict (trader/plan.json shape) -> the checked plan the time machine runs."""
     sym = str(raw.get("symbol") or "").strip().upper()
-    if not re.match(r"^[A-Z][A-Z0-9.\-]{0,9}$", sym):
+    if not re.match(r"^[A-Z0-9][A-Z0-9.\-]{0,11}$", sym):
         raise TMError("the plan needs a ticker symbol, got %r" % raw.get("symbol"))
     side = str(raw.get("side") or "buy").lower()
     if side not in ("buy", "sell"):
@@ -683,10 +687,13 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     if not 0 <= window <= 10:
         raise TMError("--window must be between 0 and 10 bars")
     sym = plan["symbol"]
+    if markets.exchange_of(sym) != "NYSE":
+        raise TMError("the intraday replay knows the NYSE session only (9:30 to 16:00 New York); for %s use "
+                      "timemachine.py swing (daily bars, its own exchange's calendar)" % sym)
     result = chart_result(text, sym)
     meta, bars, dropped = parse_bars(result, now_utc)
     msym = str(meta.get("symbol") or "").upper()
-    if msym and msym != sym.replace(".", "-"):
+    if msym and msym != markets.yahoo_symbol(sym):
         raise TMError("the data is for %s but the plan is for %s" % (msym, sym))
     gran = meta.get("dataGranularity")
     if gran and gran != "5m":
@@ -856,6 +863,539 @@ def render_chart(doc, height=17):
     return out
 
 
+# ---------------------------------------------------------------- swing replays (daily bars, days to weeks)
+
+SWING_DAYS = (5, 10, 15)       # one, two and three weeks of trading days
+SWING_RANGES = ("2y", "5y", "10y")
+SWING_MIN_BARS = 400           # about 1.6 years of daily bars after holidays: below that, refuse
+VIX_SYMBOL = "^VIX"
+VIX_CLAMP = (0.6, 1.8)         # the volatility scale never goes beyond these
+EXPLORE_REPLAYS = 2000
+EXPLORE_STOPS = (0.75, 1.0, 1.5)
+EXPLORE_TARGETS = (1.0, 1.5, 2.0, 3.0)
+SEC_UA_ENV = "SEC_USER_AGENT"
+
+
+def daily_url(sym, host="query2", rng="2y"):
+    return "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=%s&interval=1d" % (
+        host, urllib.parse.quote(markets.yahoo_symbol(sym)), rng)
+
+
+def fetch_daily(sym, rng="2y"):
+    return fetch_chart(sym, lambda s_, h: daily_url(s_, h, rng))
+
+
+def read_offline_daily(path, sym, rng="2y"):
+    """A folder holding <SYM>-<range>1d.json(.gz) (^VIX too), or one file."""
+    if os.path.isdir(path):
+        for name in ("%s-%s1d.json" % (sym.upper(), rng), "%s-%s1d.json.gz" % (sym.upper(), rng)):
+            if os.path.exists(os.path.join(path, name)):
+                path = os.path.join(path, name)
+                break
+        else:
+            raise TMError("no %s-%s1d.json(.gz) in %s" % (sym.upper(), rng, path))
+    return read_offline(path, sym)
+
+
+def parse_daily(result, ex, now_utc):
+    """Yahoo daily chart result -> (meta, bars). One bar per local trading date,
+    oldest first. Today's bar is left out while the exchange has not closed yet:
+    a bar that is still moving is not a finished day."""
+    meta = result.get("meta") or {}
+    stamps = result.get("timestamp") or []
+    q = ((result.get("indicators") or {}).get("quote") or [{}])[0] or {}
+    cols = [q.get(k) or [] for k in ("open", "high", "low", "close", "volume")]
+    st = markets.market_status(ex, now_utc)
+    today = st["date"]
+    unfinished = st["open"] or st["reason"] in ("before the open",) or "lunch" in st["reason"]
+    bars = {}
+    for i, ts in enumerate(stamps):
+        o, h, l, c, v = [col[i] if i < len(col) else None for col in cols]
+        if ts is None or None in (o, h, l, c) or not (o > 0 and h > 0 and l > 0 and c > 0):
+            continue
+        d = markets.to_local(ex, utc_of(ts)).date().isoformat()
+        if d > today or (d == today and unfinished):
+            continue
+        bars[d] = {"date": d, "o": o, "h": max(h, o, c), "l": min(l, o, c), "c": c, "v": v or 0}
+    return meta, [bars[d] for d in sorted(bars)]
+
+
+def build_daily_pool(bars):
+    """Every day as (open, high, low, close) / the previous day's close."""
+    return [(b["o"] / a["c"], b["h"] / a["c"], b["l"] / a["c"], b["c"] / a["c"])
+            for a, b in zip(bars, bars[1:])]
+
+
+def daily_atr(bars, n=14):
+    """Average true range of the last n days."""
+    trs = [max(b["h"] - b["l"], abs(b["h"] - a["c"]), abs(b["l"] - a["c"])) for a, b in zip(bars, bars[1:])]
+    return statistics.mean(trs[-n:]) if trs else None
+
+
+def vix_scale(vix_bars, since=None):
+    """The VIX now against its average since `since` (the pool's first date):
+    scale = now / average, kept between 0.6 and 1.8."""
+    rows = [b for b in vix_bars if not since or b["date"] >= since]
+    if not rows:
+        return None
+    avg = statistics.mean(b["c"] for b in rows)
+    now = rows[-1]["c"]
+    raw = now / avg
+    return {"symbol": VIX_SYMBOL, "now": round(now, 2), "as_of": rows[-1]["date"], "average": round(avg, 2),
+            "since": rows[0]["date"], "raw": round(raw, 3),
+            "scale": round(min(VIX_CLAMP[1], max(VIX_CLAMP[0], raw)), 3)}
+
+
+def scale_pool(pool, scale):
+    """Stretch every day's move around the average daily drift: log(x) -> m + scale * (log(x) - m).
+    scale 1.2 = 20 % bigger swings, same drift; the order of open, high, low, close is kept."""
+    if abs(scale - 1.0) < 1e-9:
+        return pool
+    m = statistics.mean(math.log(c) for _, _, _, c in pool)
+    f = lambda x: math.exp(m + scale * (math.log(x) - m))  # noqa: E731
+    return [(f(o), f(h), f(l), f(c)) for o, h, l, c in pool]
+
+
+def simulate_swing(pool, entry, stop, target, horizons=SWING_DAYS, replays=10000, seed=19):
+    """Monte Carlo of whole trading days drawn from the stock's own history.
+    Each day: a gap through the stop or the target fills at the open (worse or
+    better than planned); inside the day the stop is checked before the target
+    (a day that touches both counts as the stop). The path goes on after an exit
+    so the price at each horizon is the stock's, not the trade's."""
+    hs = sorted(set(int(h) for h in horizons))
+    H = hs[-1]
+    risk = entry - stop
+    r_t = (target - entry) / risk
+    rng = random.Random(seed)
+    choice = rng.choice
+    acc = {h: {"target": 0, "stop": 0, "open": 0, "R": [], "closes": []} for h in hs}
+    hset = set(hs)
+    for _ in range(replays):
+        p = entry
+        hit = fill = hit_day = None
+        for day in range(1, H + 1):
+            o, hi, lo, c = choice(pool)
+            op, hp, lp, cp = p * o, p * hi, p * lo, p * c
+            if hit is None:
+                if op <= stop:
+                    hit, fill = "stop", op
+                elif op >= target:
+                    hit, fill = "target", op
+                elif lp <= stop:
+                    hit, fill = "stop", stop
+                elif hp >= target:
+                    hit, fill = "target", target
+                if hit:
+                    hit_day = day
+            p = cp
+            if day in hset:
+                a = acc[day]
+                if hit and hit_day <= day:
+                    a[hit] += 1
+                    a["R"].append((fill - entry) / risk)
+                else:
+                    a["open"] += 1
+                    a["R"].append((p - entry) / risk)
+                a["closes"].append(p)
+    out = {}
+    for h in hs:
+        a = acc[h]
+        srt = sorted(a["closes"])
+        Rs = a["R"]
+        out[h] = {
+            "days": h, "p_target": round(a["target"] / replays, 4), "p_stop": round(a["stop"] / replays, 4),
+            "p_neither": round(a["open"] / replays, 4), "p_green": round(sum(1 for r in Rs if r > 0) / replays, 4),
+            "avg_R": round(statistics.mean(Rs), 3), "avg_pnl_per_share": round(statistics.mean(Rs) * risk, 4),
+            "median_close": round(pct(srt, 0.5), 4), "p5_close": round(pct(srt, 0.05), 4),
+            "p25_close": round(pct(srt, 0.25), 4), "p75_close": round(pct(srt, 0.75), 4),
+            "p95_close": round(pct(srt, 0.95), 4), "r_at_target": round(r_t, 4),
+        }
+    return out
+
+
+def swing_lean(h):
+    """Like lean(): the target's share of the runs that hit a side against break-even 1 / (1 + R)."""
+    return lean({"p_target": h["p_target"], "p_stop": h["p_stop"], "r_at_target": h["r_at_target"]})
+
+
+SWING_EDGE = 0.05     # |average R| under this: a coin flip
+SWING_STRONG = 0.20   # at or over this: favourable / unfavourable
+
+
+def swing_verdict(h):
+    """A few words for a holding period, from the average R (what a trade earns
+    on average, in units of the risk): under 0.05R either way is a coin flip,
+    0.05 to 0.2 a slight edge or drag, 0.2 or more favourable or unfavourable."""
+    avg = h["avg_R"]
+    if abs(avg) < SWING_EDGE:
+        return "coin flip"
+    if avg >= SWING_STRONG:
+        return "favourable"
+    if avg > 0:
+        return "slight edge"
+    if avg <= -SWING_STRONG:
+        return "unfavourable"
+    return "slight drag"
+
+
+def explore_swing(pool, entry, risk, horizons=SWING_DAYS, replays=EXPLORE_REPLAYS, seed=19):
+    """Other stops (0.75x, 1x, 1.5x the plan's distance) and targets (1R to 3R)
+    on the same pool, every horizon, fewer runs. Sorted by average profit per
+    share (R alone would favour tight stops)."""
+    rows = []
+    for sm in EXPLORE_STOPS:
+        st = entry - risk * sm
+        if st <= 0:
+            continue
+        for tr in EXPLORE_TARGETS:
+            tg = entry + tr * risk * sm
+            res = simulate_swing(pool, entry, st, tg, horizons, replays, seed)
+            for h, r in res.items():
+                rows.append({"stop": round(st, 4), "target": round(tg, 4), "stop_x": sm, "target_r": tr, "days": h,
+                             "p_target": r["p_target"], "p_stop": r["p_stop"], "avg_R": r["avg_R"],
+                             "avg_pnl_per_share": r["avg_pnl_per_share"]})
+    rows.sort(key=lambda x: -x["avg_pnl_per_share"])
+    return rows
+
+
+def _parse_level(text, entry, risk=None, what="--stop"):
+    """'220', 'pct:5' (5 % under / over the entry), or for a target '2R'."""
+    t = str(text).strip().lower()
+    try:
+        if t.startswith("pct:"):
+            x = float(t[4:])
+            return entry * (1 - x / 100.0) if what == "--stop" else entry * (1 + x / 100.0)
+        if t.endswith("r") and what == "--target":
+            if risk is None:
+                raise TMError("a target in R needs a stop first")
+            return entry + float(t[:-1]) * risk
+        return float(t)
+    except ValueError:
+        raise TMError("%s wants a price, pct:X%s, not %r" % (what, " or 2R" if what == "--target" else "", text))
+
+
+def load_swing_plan(a, now_utc):
+    """A swing plan from the flags or a trader-exit plan with hold_days."""
+    if a.symbol:
+        raw = {"symbol": a.symbol, "entry": a.entry, "stop": a.stop, "target": a.target, "date": a.date,
+               "hold_days": None, "from": "flags"}
+    else:
+        if not os.path.exists(a.plan):
+            raise TMError("no plan at %s: run trader-exit plan --hold-days N, or pass --symbol --stop --target"
+                          % a.plan)
+        try:
+            with open(a.plan, encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except ValueError as e:
+            raise TMError("%s is not valid JSON: %s" % (a.plan, e))
+        if not isinstance(raw, dict):
+            raise TMError("%s is not a plan" % a.plan)
+        raw = dict(raw, **{"from": a.plan})
+        for k in ("entry", "stop", "target"):
+            if getattr(a, k, None) is not None:
+                raw[k] = getattr(a, k)
+    sym = str(raw.get("symbol") or "").strip().upper()
+    if not re.match(r"^[A-Z0-9][A-Z0-9.\-]{0,11}$", sym):
+        raise TMError("the plan needs a ticker symbol, got %r" % raw.get("symbol"))
+    if str(raw.get("side") or "buy").lower() not in ("buy", "long"):
+        raise TMError("swing replays plan longs only")
+    ex = markets.exchange_of(sym)
+    if ex is None:
+        raise TMError("%s: that exchange suffix is not supported (NYSE/Nasdaq, .DE, .PA, .AS, .L, .T)" % sym)
+    if raw.get("stop") is None or raw.get("target") is None:
+        raise TMError("a swing replay needs a stop and a target (--stop 220 or pct:5, --target 250 or 2R)")
+    return {"symbol": sym, "exchange": ex, "currency": markets.EXCHANGES[ex]["currency"], "raw": raw,
+            "hold_days": raw.get("hold_days"), "date": raw.get("date")}
+
+
+def sec_earnings_dates(sym, ua, getter=None):
+    """Dates of the company's earnings 8-Ks (item 2.02) on SEC EDGAR, oldest first.
+    US listings only; needs SEC_USER_AGENT ("Name email")."""
+    get = getter or (lambda url: _get_ua(url, ua))
+    tick = json.loads(get("https://www.sec.gov/files/company_tickers.json"))
+    cik = None
+    want = sym.upper().replace(".", "-")
+    for row in (tick.values() if isinstance(tick, dict) else tick):
+        if str(row.get("ticker", "")).upper() in (sym.upper(), want):
+            cik = int(row["cik_str"])
+            break
+    if cik is None:
+        raise TMError("SEC EDGAR does not list %s" % sym)
+    sub = json.loads(get("https://data.sec.gov/submissions/CIK%010d.json" % cik))
+    rec = (sub.get("filings") or {}).get("recent") or {}
+    forms, dates, items = rec.get("form", []), rec.get("filingDate", []), rec.get("items", [])
+    out = sorted({d for f, d, it in zip(forms, dates, items) if f == "8-K" and "2.02" in str(it)})
+    return out
+
+
+def _get_ua(url, ua):
+    req = urllib.request.Request(url, headers={"User-Agent": ua, "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError) as e:
+        raise TMError("could not read %s: %s" % (url, getattr(e, "reason", e)))
+
+
+def estimate_next_earnings(dates, after):
+    """The next earnings date from the last ones: last + the median gap (about
+    a quarter), stepped forward until it is after `after`."""
+    if len(dates) < 2:
+        return None
+    ds = [datetime.date.fromisoformat(d) for d in dates[-5:]]
+    gap = statistics.median((b - a).days for a, b in zip(ds, ds[1:]))
+    if not 70 <= gap <= 120:
+        gap = 91
+    nxt = ds[-1] + datetime.timedelta(days=int(gap))
+    while nxt <= after:
+        nxt += datetime.timedelta(days=int(gap))
+    return {"date": nxt.isoformat(), "estimated": True,
+            "basis": "last earnings 8-K on %s + %d days (the median gap)" % (ds[-1].isoformat(), gap)}
+
+
+def earnings_info(sym, ex, given, path, start, offline=False):
+    """The next earnings date: --earnings, the plan, trader/earnings.json, or for a
+    US ticker an estimate from its SEC filings. None when nothing knows."""
+    if given:
+        return {"date": str(given), "estimated": False, "basis": "given"}
+    if path and os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except ValueError as e:
+            raise TMError("%s is not valid JSON: %s" % (path, e))
+        v = doc.get(sym) if isinstance(doc, dict) else None
+        if isinstance(v, list):
+            v = next((x for x in sorted(v) if x > start.isoformat()), None)
+        if v:
+            return {"date": str(v), "estimated": False, "basis": path}
+    if ex == "NYSE" and not offline and os.environ.get(SEC_UA_ENV):
+        try:
+            return estimate_next_earnings(sec_earnings_dates(sym, os.environ[SEC_UA_ENV]), start)
+        except (TMError, ValueError, KeyError):
+            return None
+    return None
+
+
+def swing_machine(text, plan, now_utc, horizons=SWING_DAYS, replays=10000, seed=19, vix_text=None,
+                  vix_mode="auto", earnings=None, macro=None, explore=False, source="yahoo", rng="2y"):
+    """Daily chart JSON + a swing plan -> the timemachine-swing.json document."""
+    if not 1 <= replays <= 1000000:
+        raise TMError("--replays must be between 1 and 1,000,000")
+    hs = sorted(set(int(h) for h in horizons))
+    if not hs or hs[0] < 1 or hs[-1] > 60:
+        raise TMError("--days wants trading days between 1 and 60, e.g. 5,10,15")
+    sym, ex = plan["symbol"], plan["exchange"]
+    result = chart_result(text, sym)
+    meta, bars = parse_daily(result, ex, now_utc)
+    msym = str(meta.get("symbol") or "").upper()
+    if msym and msym != markets.yahoo_symbol(sym):
+        raise TMError("the data is for %s but the plan is for %s" % (msym, sym))
+    if meta.get("dataGranularity") and meta["dataGranularity"] != "1d":
+        raise TMError("the data has %s bars; the swing replay needs daily bars" % meta["dataGranularity"])
+    if len(bars) < SWING_MIN_BARS:
+        raise TMError("only %d daily bars of %s in the data; the swing replay needs at least %d (about two years)"
+                      % (len(bars), sym, SWING_MIN_BARS))
+    raw = plan["raw"]
+    last = bars[-1]
+    live = meta.get("regularMarketPrice")
+    live_t = meta.get("regularMarketTime")
+    if raw.get("entry") is not None:
+        entry, entry_from = float(raw["entry"]), "plan"
+    elif isinstance(live, (int, float)) and live > 0 and isinstance(live_t, (int, float)) and \
+            markets.to_local(ex, utc_of(live_t)).date().isoformat() > last["date"]:
+        entry = float(live)
+        entry_from = "latest price %s" % markets.to_local(ex, utc_of(live_t)).strftime("%Y-%m-%d %H:%M")
+    else:
+        entry, entry_from = last["c"], "last close %s" % last["date"]
+    stop = _parse_level(raw["stop"], entry)
+    if not 0 < stop < entry:
+        raise TMError("a long's stop goes under the entry (entry %.4g, stop %.4g)" % (entry, stop))
+    risk = entry - stop
+    target = _parse_level(raw["target"], entry, risk, "--target")
+    if not target > entry:
+        raise TMError("a long's target goes above the entry (entry %.4g, target %.4g)" % (entry, target))
+    pool = build_daily_pool(bars)
+    vol = None
+    warnings = []
+    if vix_mode not in ("off", "auto"):
+        try:
+            v = float(vix_mode)
+        except ValueError:
+            raise TMError("--vix wants auto, off or a number like 18.5")
+        vix_bars = parse_daily(chart_result(vix_text, VIX_SYMBOL), "NYSE", now_utc)[1] if vix_text else []
+        avg = statistics.mean(b["c"] for b in vix_bars if b["date"] >= bars[0]["date"]) if vix_bars else None
+        if not avg:
+            raise TMError("--vix %s needs the VIX history for its average (leave --vix auto)" % vix_mode)
+        vol = {"symbol": VIX_SYMBOL, "now": v, "as_of": "given", "average": round(avg, 2), "since": bars[0]["date"],
+               "raw": round(v / avg, 3), "scale": round(min(VIX_CLAMP[1], max(VIX_CLAMP[0], v / avg)), 3)}
+    elif vix_mode == "auto":
+        if vix_text:
+            vol = vix_scale(parse_daily(chart_result(vix_text, VIX_SYMBOL), "NYSE", now_utc)[1], bars[0]["date"])
+        if vol is None:
+            warnings.append("no VIX data: the replays use the stock's own swings unscaled")
+    scale = vol["scale"] if vol else 1.0
+    sim_pool = scale_pool(pool, scale)
+    res = simulate_swing(sim_pool, entry, stop, target, hs, replays, seed)
+    start = datetime.date.fromisoformat(plan["date"]) if plan.get("date") else \
+        datetime.date.fromisoformat(markets.market_status(ex, now_utc)["date"])
+    rows = []
+    for h in hs:
+        r = dict(res[h])
+        r["exit_by"] = markets.add_trading_days(ex, start, h).isoformat()
+        r["verdict"] = swing_verdict(r)
+        r["earnings_inside"] = bool(earnings and start.isoformat() < earnings["date"] <= r["exit_by"])
+        r["macro_inside"] = [e for e in (macro or []) if start.isoformat() < str(e["date"]) <= r["exit_by"]]
+        rows.append(r)
+    best = max(rows, key=lambda r: r["avg_R"])
+    atr = daily_atr(bars)
+    doc = {
+        "created_by": "trader-timemachine", "mode": "swing",
+        "created_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), "source": source,
+        "data": {"symbol": msym or sym, "interval": "1d", "range": rng, "bars": len(bars), "from": bars[0]["date"],
+                 "to": last["date"], "last_close": round(last["c"], 4), "currency": meta.get("currency") or plan["currency"],
+                 "exchange": ex, "atr14": round(atr, 4) if atr else None},
+        "plan": {"symbol": sym, "side": "buy", "entry": round(entry, 4), "stop": round(stop, 4),
+                 "target": round(target, 4), "risk_per_share": round(risk, 4), "target_r": round((target - entry) / risk, 3),
+                 "entry_from": entry_from,
+                 "start": start.isoformat(), "hold_days": plan.get("hold_days"), "from": raw.get("from")},
+        "replays": replays, "seed": seed, "volatility": vol, "vol_scale": scale,
+        "horizons": rows, "best_days": best["days"],
+        "earnings": earnings, "macro": macro or [],
+        "warnings": warnings,
+        "note": ("Built from %s's own %d trading days (%s to %s), each drawn whole and at random. Not a prediction: "
+                 "earnings, news and shocks can do what those days never did; streaks of calm or panic are "
+                 "not kept. Same seed, same numbers." % (sym, len(bars), bars[0]["date"], last["date"])),
+    }
+    if atr:
+        doc["plan"]["stop_atr"] = round(risk / atr, 2)
+    if earnings is None:
+        warnings.append("next earnings date unknown: pass --earnings YYYY-MM-DD or add it to trader/earnings.json"
+                        + ("" if ex == "NYSE" else " (no free source for non-US listings here)"))
+    if explore:
+        doc["explore"] = explore_swing(sim_pool, entry, risk, hs, EXPLORE_REPLAYS, seed)[:5]
+    return doc
+
+
+def _m(x, cur):
+    return markets.money(x, cur)
+
+
+def swing_report(doc):
+    p, d = doc["plan"], doc["data"]
+    cur = d["currency"]
+    rows = doc["horizons"]
+    lines = ["%s swing (long) on %s: entry %s (%s), stop %s, target %s (%gR, risk %s a share, %.1f %% of the entry)."
+             % (p["symbol"], markets.EXCHANGES[d["exchange"]]["name"], _m(p["entry"], cur), p["entry_from"],
+                _m(p["stop"], cur), _m(p["target"], cur), p["target_r"], _m(p["risk_per_share"], cur),
+                100.0 * p["risk_per_share"] / p["entry"])]
+    if d.get("atr14"):
+        lines.append("Average daily range (ATR 14) %s: the stop is %.2f ATRs away%s." % (
+            _m(d["atr14"], cur), p.get("stop_atr", 0),
+            " (inside one normal day's swing: easy to get shaken out)" if p.get("stop_atr", 9) < 1 else ""))
+    lines.append("%s replays per holding period, days drawn from %d trading days (%s to %s), seed %d."
+                 % ("{:,}".format(doc["replays"]), d["bars"], d["from"], d["to"], doc["seed"]))
+    v = doc.get("volatility")
+    if v:
+        lines.append("VIX %.2f (%s) vs its average %.2f since %s: swings scaled x%.2f%s." % (
+            v["now"], v["as_of"], v["average"], v["since"], v["scale"],
+            "" if abs(v["raw"] - v["scale"]) < 0.001 else " (capped from x%.2f)" % v["raw"]))
+    lines.append("")
+    w = 14
+    lines.append("%-22s" % "" + "".join(("%d days" % r["days"]).rjust(w) for r in rows))
+    lines.append("%-22s" % "exit by" + "".join(r["exit_by"].rjust(w) for r in rows))
+    for label, key in (("target first", "p_target"), ("stop first", "p_stop"), ("neither (still open)", "p_neither"),
+                       ("in profit", "p_green")):
+        lines.append("%-22s" % label + "".join(pc(r[key]).rjust(w) for r in rows))
+    lines.append("%-22s" % "average R" + "".join(("%+.3f" % r["avg_R"]).rjust(w) for r in rows))
+    lines.append("%-22s" % "avg P/L a share" + "".join(("%+.2f" % r["avg_pnl_per_share"]).rjust(w) for r in rows))
+    lines.append("%-22s" % "price: 5 %" + "".join(_m(r["p5_close"], cur).rjust(w) for r in rows))
+    lines.append("%-22s" % "price: median" + "".join(_m(r["median_close"], cur).rjust(w) for r in rows))
+    lines.append("%-22s" % "price: 95 %" + "".join(_m(r["p95_close"], cur).rjust(w) for r in rows))
+    lines.append("%-22s" % "verdict" + "".join(r["verdict"].rjust(w) for r in rows))
+    lines.append("")
+    lines.append("Reward:risk %g. Best holding period by average R: %d days." % (p["target_r"], doc["best_days"]))
+    e = doc.get("earnings")
+    if e:
+        inside = [r["days"] for r in rows if r["earnings_inside"]]
+        lines.append("Earnings %s%s: %s." % (e["date"], " (estimated: %s)" % e["basis"] if e.get("estimated") else "",
+                                            ("INSIDE the %s-day window(s): a report can gap the price past the stop "
+                                             "or the target, and the replays do not know the date"
+                                             % "/".join(map(str, inside))) if inside else
+                                            "after every simulated window"))
+    for ev in doc.get("macro") or []:
+        inside = [str(r["days"]) for r in rows if ev in r["macro_inside"]]
+        if inside:
+            lines.append("Macro: %s %s (%s %s) falls inside the %s-day window(s)." % (
+                ev["date"], ev["name"], ev.get("time", ""), ev.get("tz", ""), "/".join(inside)))
+    if doc.get("explore"):
+        lines.append("")
+        lines.append("Other stops and targets on the same replays (%s runs each), best average profit a share first:"
+                     % "{:,}".format(EXPLORE_REPLAYS))
+        for x in doc["explore"]:
+            lines.append("  stop %s (%.2fx the distance), target %s (%gR), %2d days: target %s, stop %s, avg R %+.3f, "
+                         "avg P/L %+.2f a share" % (_m(x["stop"], cur), x["stop_x"], _m(x["target"], cur), x["target_r"],
+                                                    x["days"], pc(x["p_target"]), pc(x["p_stop"]), x["avg_R"],
+                                                    x["avg_pnl_per_share"]))
+    lines.append("")
+    for wn in doc.get("warnings") or []:
+        lines.append("Note: " + wn + ".")
+    lines.append(doc["note"] + " Repeat with --seed %d. Not financial advice." % doc["seed"])
+    return lines
+
+
+def compute_swing(a):
+    now = parse_now(a.now)
+    plan = load_swing_plan(a, now)
+    rng = a.history
+    if a.offline:
+        text, source = read_offline_daily(a.offline, plan["symbol"], rng), "offline"
+    else:
+        text, source = fetch_daily(plan["symbol"], rng), "yahoo"
+    vix_text = None
+    if a.vix != "off":
+        try:
+            vix_text = read_offline_daily(a.offline, VIX_SYMBOL, rng) if a.offline else fetch_daily(VIX_SYMBOL, rng)
+        except TMError:
+            vix_text = None
+    if a.days:
+        try:
+            hs = [int(x) for x in re.split(r"[,\s]+", a.days.strip()) if x]
+        except ValueError:
+            raise TMError("--days wants trading days like 5,10,15")
+    elif plan.get("hold_days"):
+        hs = [int(plan["hold_days"])]
+    else:
+        hs = list(SWING_DAYS)
+    start = datetime.date.fromisoformat(plan["date"]) if plan.get("date") else \
+        datetime.date.fromisoformat(markets.market_status(plan["exchange"], now)["date"])
+    earn = earnings_info(plan["symbol"], plan["exchange"], a.earnings or plan["raw"].get("earnings_date"),
+                         a.earnings_file, start, offline=bool(a.offline))
+    try:
+        events = markets.load_macro(a.macro)
+    except markets.MarketError as e:
+        raise TMError(str(e))
+    end = markets.add_trading_days(plan["exchange"], start, max(hs))
+    macro = [e for e in markets.macro_between(start + datetime.timedelta(days=1), end, events,
+                                              markets.regions_for(plan["symbol"]))]
+    return swing_machine(text, plan, now, hs, a.replays, a.seed, vix_text, a.vix, earn, macro, a.explore,
+                         source, rng)
+
+
+def cmd_swing(a):
+    doc = compute_swing(a)
+    if a.write:
+        _write(a.write, doc)
+    if a.json:
+        print(json.dumps(doc, indent=2))
+    else:
+        print("\n".join(swing_report(doc)))
+        if a.write:
+            print("Wrote %s." % a.write)
+        print("Next: /trader-budget sizes it (trader-exit plan --hold-days N writes the plan).")
+    return 0
+
+
 # ---------------------------------------------------------------- commands
 
 def _write(path, doc):
@@ -937,6 +1477,27 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     p.add_argument("--write", nargs="?", const="trader/timemachine.json", metavar="PATH",
                    help="save the result (default trader/timemachine.json)")
+    p = sub.add_parser("swing", help="replay a swing trade over 5, 10 and 15 trading days (daily bars)")
+    p.add_argument("--plan", default="trader/plan.json", help="a trader-exit plan with hold_days")
+    p.add_argument("--symbol", help="or give the trade as flags: ticker (AAPL, SAP.DE, 7203.T ...)")
+    p.add_argument("--entry", type=float, help="entry price (default: the last close)")
+    p.add_argument("--stop", help="stop price, or pct:X under the entry")
+    p.add_argument("--target", help="target price, pct:X over the entry, or 2R")
+    p.add_argument("--date", help="the entry day, YYYY-MM-DD (default today on the exchange)")
+    p.add_argument("--days", help="holding periods in trading days (default 5,10,15, or the plan's hold_days)")
+    p.add_argument("--history", default="2y", choices=SWING_RANGES, help="daily bars to draw from (at least 2y)")
+    p.add_argument("--vix", default="auto", help="auto (scale swings by the VIX now vs its average), off, or a number")
+    p.add_argument("--earnings", help="next earnings date YYYY-MM-DD (else trader/earnings.json, else SEC estimate)")
+    p.add_argument("--earnings-file", default="trader/earnings.json")
+    p.add_argument("--macro", default="trader/macro.json", help="extra macro dates (built-in: Fed, ECB)")
+    p.add_argument("--explore", action="store_true", help="also try other stops and targets")
+    p.add_argument("--replays", type=int, default=10000)
+    p.add_argument("--seed", type=int, default=19)
+    p.add_argument("--offline", metavar="DIR", help="saved daily charts <SYM>-2y1d.json and ^VIX-2y1d.json")
+    p.add_argument("--now", help='pretend it is this time ("2026-12-10 10:15" New York, or ISO with Z)')
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--write", nargs="?", const="trader/timemachine-swing.json", metavar="PATH",
+                   help="save the result (default trader/timemachine-swing.json)")
     p = sub.add_parser("chart", help="ASCII fan chart of the replays")
     common(p)
     p.add_argument("--from", dest="from_file", nargs="?", const="trader/timemachine.json", metavar="PATH",
@@ -946,7 +1507,7 @@ def main(argv=None):
         ap.print_help()
         return 1
     try:
-        return {"run": cmd_run, "chart": cmd_chart}[a.cmd](a)
+        return {"run": cmd_run, "chart": cmd_chart, "swing": cmd_swing}[a.cmd](a)
     except TMError as e:
         print("timemachine.py: %s" % e, file=sys.stderr)
         return 1

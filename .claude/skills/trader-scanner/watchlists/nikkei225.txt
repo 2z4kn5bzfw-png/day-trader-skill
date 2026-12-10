@@ -1,0 +1,227 @@
+# Nikkei 225 constituents, 225 Yahoo Finance tickers. One SYMBOL|Name a line.
+# Source: https://en.wikipedia.org/wiki/Nikkei_225, read 2026-12-10. Index members change: refresh before relying on it.
+6857.T|Advantest Corp.
+9202.T|ANA Holdings Inc.
+9201.T|Japan Airlines Co., Ltd.
+543A.T|Archion Corp.
+7267.T|Honda Motor Co., Ltd.
+7202.T|Isuzu Motors Ltd.
+7261.T|Mazda Motor Corp.
+7211.T|Mitsubishi Motors Corp.
+7201.T|Nissan Motor Co., Ltd.
+7270.T|Subaru Corp.
+7269.T|Suzuki Motor Corp.
+7203.T|Toyota Motor Corp.
+7272.T|Yamaha Motor Company, Ltd.
+8304.T|Aozora Bank, Ltd.
+8331.T|The Chiba Bank, Ltd.
+8354.T|Fukuoka Financial Group, Inc.
+8306.T|Mitsubishi UFJ Financial Group, Inc.
+8411.T|Mizuho Financial Group, Inc.
+8308.T|Resona Holdings, Inc.
+5831.T|Shizuoka Financial Group
+8316.T|Sumitomo Mitsui Financial Group, Inc.
+8309.T|Sumitomo Mitsui Trust Holdings, Inc.
+7186.T|Yokohama Financial Group
+3407.T|Asahi Kasei Corp.
+4061.T|Denka Co., Ltd.
+4901.T|Fujifilm Holdings Corp.
+4452.T|Kao Corp.
+3405.T|Kuraray Co., Ltd.
+4188.T|Mitsubishi Chemical Holdings Corp.
+4183.T|Mitsui Chemicals, Inc.
+4021.T|Nissan Chemical Industries, Ltd.
+6988.T|Nitto Denko
+4004.T|Resonac Corp.
+4063.T|Shin-Etsu Chemical Co., Ltd.
+4911.T|Shiseido Co., Ltd.
+4005.T|Sumitomo Chemical Co., Ltd.
+4043.T|Tokuyama Corporation
+4042.T|Tosoh Corp.
+4208.T|Ube Industries, Ltd.
+9433.T|KDDI Corp.
+9432.T|Nippon Telegraph & Telephone Corp.
+9434.T|SoftBank Corp.
+9984.T|SoftBank Group Corp.
+1721.T|Comsys Holdings Corp.
+1925.T|Daiwa House Industry Co., Ltd.
+1808.T|Haseko Corp.
+1963.T|JGC Corporation
+1812.T|Kajima Corp.
+1802.T|Obayashi Corp.
+1928.T|Sekisui House, Ltd.
+1803.T|Shimizu Corp.
+1801.T|Taisei Corp.
+6770.T|Alps Alpine Co., Ltd.
+7751.T|Canon Inc.
+6902.T|Denso Corp.
+6954.T|FANUC Corp.
+6504.T|Fuji Electric Co., Ltd.
+6702.T|Fujitsu Ltd.
+6501.T|Hitachi, Ltd.
+6861.T|Keyence Corp.
+285A.T|Kioxia Holdings Corp.
+6971.T|Kyocera Corp.
+6920.T|Lasertec
+6479.T|MinebeaMitsumi, Inc.
+6503.T|Mitsubishi Electric Corp.
+6981.T|Murata Manufacturing Co., Ltd.
+6701.T|NEC Corp.
+6594.T|Nidec
+6645.T|Omron Corp.
+6752.T|Panasonic Corp.
+6723.T|Renesas Electronics
+7752.T|Ricoh Co., Ltd.
+6963.T|Rohm Co., Ltd.
+7735.T|SCREEN Holdings
+6724.T|Seiko Epson Corp.
+6753.T|Sharp Corporation
+6758.T|Sony Corp.
+6526.T|Socionext Inc.
+6976.T|Taiyo Yuden Co., Ltd.
+6762.T|TDK Corp.
+8035.T|Tokyo Electron Ltd.
+6506.T|Yaskawa Electric Corporation, Limited
+6841.T|Yokogawa Electric Corp.
+9502.T|Chubu Electric Power Co., Inc.
+9503.T|The Kansai Electric Power Co., Inc.
+9501.T|Tokyo Electric Power Company Holdings, Incorporated
+1332.T|Nissui Corporation
+2802.T|Ajinomoto Co., Inc.
+2502.T|Asahi Group Holdings, Ltd.
+2914.T|Japan Tobacco Inc.
+2801.T|Kikkoman Corp.
+2503.T|Kirin Holdings Co, Ltd
+2269.T|Meiji Holdings Company, Limited
+2282.T|NH Foods Ltd.
+2871.T|Nichirei Corp.
+2002.T|Nisshin Seifun Group Inc.
+2501.T|Sapporo Holdings Ltd.
+9532.T|Osaka Gas Co., Ltd.
+9531.T|Tokyo Gas Co., Ltd.
+5201.T|AGC Inc.
+5333.T|NGK Insulators, Ltd.
+5214.T|Nippon Electric Glass Co., Ltd.
+5233.T|Taiheiyo Cement Corp.
+5301.T|Tokai Carbon Co., Ltd.
+5332.T|Toto Ltd.
+8750.T|Dai-ichi Life Insurance Company, Limited
+8725.T|MS&AD Insurance Group, Inc.
+8630.T|Sompo Holdings, Inc.
+8795.T|T&D Holdings, Inc.
+8766.T|Tokio Marine Holdings, Inc.
+9147.T|Nippon Express Holdings Inc.
+9064.T|Yamato Holdings Co., Ltd.
+6113.T|Amada Co. Ltd.
+6367.T|Daikin Industries, Ltd.
+6361.T|Ebara Corp.
+6305.T|Hitachi Construction Machinery Co., Ltd.
+7004.T|Kanadevia Corp.
+7013.T|IHI Corp.
+5631.T|The Japan Steel Works, Ltd.
+6473.T|JTEKT Corp.
+6301.T|Komatsu Ltd.
+6326.T|Kubota Corp.
+7011.T|Mitsubishi Heavy Industries, Ltd.
+6471.T|NSK Ltd.
+6472.T|NTN Corp.
+6103.T|Okuma Holdings, Inc.
+6302.T|Sumitomo Heavy Industries, Ltd.
+6273.T|SMC Corporation
+9107.T|Kawasaki Kisen Kaisha, Ltd.
+9104.T|Mitsui O.S.K. Lines, Ltd.
+9101.T|Nippon Yusen K.K.
+1605.T|Inpex Corp.
+5714.T|Dowa Holdings Co., Ltd.
+5803.T|Fujikura Ltd.
+5801.T|The Furukawa Electric Co., Ltd.
+5711.T|Mitsubishi Materials Corp.
+5706.T|Mitsui Mining & Smelting Co., Ltd.
+3436.T|SUMCO Corp.
+5802.T|Sumitomo Electric Industries, Ltd.
+5713.T|Sumitomo Metal Mining Co., Ltd.
+8253.T|Credit Saison Co., Ltd.
+8697.T|Japan Exchange Group Inc.
+8591.T|Orix Co.
+7832.T|Bandai Namco Holdings, Inc.
+7912.T|Dai Nippon Printing Co., Ltd.
+7911.T|Toppan Printing Co., Ltd.
+7951.T|Yamaha Corporation
+5020.T|Eneos Holdings
+5019.T|Idemitsu Kosan Co., Ltd
+4503.T|Astellas Pharma Inc.
+4519.T|Chugai Pharmaceutical Co., Ltd.
+4568.T|Daiichi Sankyo Company, Limited
+4523.T|Eisai Co., Ltd.
+4151.T|Kyowa Hakko Kirin Co., Ltd.
+4578.T|Otsuka Holdings Co., Ltd.
+4506.T|Sumitomo Dainippon Pharma Co., Ltd.
+4507.T|Shionogi & Co., Ltd.
+4502.T|Takeda Pharmaceutical Company Limited
+6146.T|Disco Corporation Ltd.
+7741.T|Hoya Corporation
+4902.T|Konica Minolta Holdings, Inc.
+7731.T|Nikon Corp.
+7733.T|Olympus Corp.
+4543.T|Terumo Corp.
+3861.T|Oji Holdings Corporation
+9022.T|Central Japan Railway Company
+9020.T|East Japan Railway Company
+9008.T|Keio Corp.
+9009.T|Keisei Electric Railway Co., Ltd.
+9007.T|Odakyu Electric Railway Co., Ltd.
+9001.T|Tobu Railway Co., Ltd.
+9005.T|Tokyu Corp.
+9021.T|West Japan Railway Company
+8802.T|Mitsubishi Estate Co., Ltd.
+8801.T|Mitsui Fudosan Co., Ltd
+8830.T|Sumitomo Realty & Development Co., Ltd.
+8804.T|Tokyo Tatemono Co., Ltd.
+3289.T|Tokyu Land Corp.
+8267.T|Aeon Co., Ltd.
+9983.T|Fast Retailing Co., Ltd.
+3099.T|Isetan Mitsukoshi Holdings Ltd.
+3086.T|J. Front Retailing Co., Ltd.
+8252.T|Marui Group Co., Ltd.
+7453.T|Muji Co., Ltd
+9843.T|Nitori Holdings Co., Ltd.
+7532.T|Pan Pacific International Holdings Corp.
+3382.T|Seven & I Holdings Co., Ltd.
+8233.T|Takashimaya Co., Ltd.
+3092.T|ZOZO Co., Ltd
+5108.T|Bridgestone Corp.
+5101.T|The Yokohama Rubber Co., Ltd.
+8601.T|Daiwa Securities Group Inc.
+8604.T|Nomura Holdings, Inc.
+6532.T|Baycurrent Inc.
+4751.T|CyberAgent Inc.
+2432.T|Dena Co., Ltd.
+4324.T|Dentsu Inc.
+6178.T|Japan Post Holdings Co., Ltd.
+9766.T|Konami Corp.
+4689.T|LY Corporation
+4385.T|Mercari Inc.
+2413.T|M3 Inc.
+3659.T|Nexon Co., Ltd.
+7974.T|Nintendo Co., Ltd.
+4307.T|Nomura Research Institute Ltd.
+4661.T|Oriental Land Co., Ltd.
+4755.T|Rakuten Inc.
+6098.T|Recruit Holdings Co., Ltd.
+9735.T|Secom Co., Ltd.
+3697.T|SHIFT Inc.
+9602.T|Toho Co., Ltd.
+4704.T|Trend Micro Inc.
+7012.T|Kawasaki Heavy Industries, Ltd.
+5411.T|JFE Holdings, Inc.
+5406.T|Kobe Steel, Ltd.
+5401.T|Nippon Steel Corp.
+3401.T|Teijin Ltd.
+3402.T|Toray Industries, Inc.
+8001.T|Itochu Corp.
+8002.T|Marubeni Corp.
+8058.T|Mitsubishi Corp.
+8031.T|Mitsui & Co., Ltd.
+2768.T|Sojitz Corp.
+8053.T|Sumitomo Corp.
+8015.T|Toyota Tsusho Corp.

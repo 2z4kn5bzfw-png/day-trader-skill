@@ -12,8 +12,13 @@ description: >-
   "replay this trade", "what are the odds", "simulate this trade", "monte
   carlo", "backtest this setup", "how often does this hit the target", "is
   this a coin flip", or after /trader-exit writes a plan, before
-  /trader-budget.
-argument-hint: "[path to plan.json, or TICKER]"
+  /trader-budget. Also swing trades: holding 5, 10 and 15 trading days (one
+  to three weeks) side by side, 10,000 replays each from at least two years of
+  daily bars, scaled to today's VIX, with a warning when earnings or a Fed /
+  ECB decision fall inside the window. Works for NYSE/Nasdaq, Xetra (.DE),
+  Euronext (.PA, .AS), London (.L) and Tokyo (.T). Use it for "simulate
+  holding SAP.DE for two weeks", "swing trade", "hold for 10 days".
+argument-hint: "[run | swing --symbol TICKER --stop X --target Y [--days 5,10,15]]"
 ---
 
 # trader-timemachine
@@ -43,12 +48,70 @@ Other flags: `--replays N`, `--seed N` (default 19), `--window N` (default 2
 bars), `--offline FILE` (a saved Yahoo chart JSON, `.json` or `.json.gz`),
 `--now "2026-10-19 10:15"` (New York time) to pin the clock.
 
+`run` replays the rest of ONE NYSE session. For a non-US ticker, or for a
+trade held for days, use `swing` (next section).
+
+## Swing trades: 5, 10 and 15 trading days
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/timemachine.py" swing --symbol SAP.DE --entry 230 --stop 220 --target 250
+python3 "${CLAUDE_SKILL_DIR}/timemachine.py" swing --symbol AAPL --stop pct:4 --target 2R      # entry = latest price
+python3 "${CLAUDE_SKILL_DIR}/timemachine.py" swing --symbol 7203.T --stop pct:5 --target 2R --days 10
+python3 "${CLAUDE_SKILL_DIR}/timemachine.py" swing                                    # trader/plan.json with hold_days
+python3 "${CLAUDE_SKILL_DIR}/timemachine.py" swing --symbol SAP.DE --stop 220 --target 250 --explore --write
+```
+
+- **Holding periods.** Without `--days` (and without a plan's `hold_days`)
+  it simulates all three, 5, 10 and 15 trading days, and prints them side by
+  side. `--days 3,20` picks others (1 to 60).
+- **Data.** One request for daily bars, `--history 2y` (default; `5y`,
+  `10y` for more), on the stock's own exchange calendar. Today's bar is left
+  out until that exchange has closed. Fewer than 400 daily bars: refused.
+- **One replay.** Start at the entry; each day is a whole past day of this
+  stock (open, high, low, close as ratios to the day before), drawn at
+  random. A gap through the stop or over the target fills at that day's open;
+  inside a day the stop is checked before the target. The path goes on after
+  an exit, so the price range at each horizon is the stock's.
+- **VIX.** `--vix auto` (default) stretches every day's swing by the VIX
+  now against its average over the same years (capped at x0.6 to x1.8):
+  nervous markets, wider swings. `--vix off` uses the stock's own swings,
+  `--vix 25` pretends the VIX is 25. The VIX is a US gauge; it is used as the
+  world's fear gauge for European and Japanese stocks too.
+- **Per holding period:** target first, stop first, neither, in profit, the
+  average R, the average profit or loss a share, the price range (5 %,
+  median, 95 %), the exit date, and a verdict from the average R: under
+  0.05R either way "coin flip", up to 0.2R "slight edge" / "slight drag",
+  beyond that "favourable" / "unfavourable". The best holding period by
+  average R is named.
+- **Earnings warning.** The next report date from `--earnings YYYY-MM-DD`,
+  the plan's `earnings_date`, `trader/earnings.json` (`{"SAP.DE":
+  "2027-01-28"}`), or for US tickers an estimate from the company's earnings
+  8-Ks on SEC EDGAR (needs `SEC_USER_AGENT`; said to be an estimate). When it
+  falls inside a window the report says so: a report can gap the price past
+  the stop or the target, and the replays do not know the date. Without a
+  date it says the date is unknown.
+- **Macro dates.** Fed and ECB decisions (built in, see markets.py) and
+  anything in `trader/macro.json` that falls inside a window are listed.
+- **`--explore`** also tries the stop at 0.75x, 1x and 1.5x its distance and
+  targets from 1R to 3R on the same replays (2,000 each) and lists the five
+  best by average profit a share. Tell the user when another stop, target or
+  holding period does better than theirs.
+- `--write` saves `trader/timemachine-swing.json`.
+
+When you present a swing result to the user, give for each holding period
+the hit rate (target first), the average profit or loss per trade, the
+reward:risk, and a plain verdict ("lohnt sich laut Simulation eher", "eher
+ungünstig", "Münzwurf"), name the best period, pass on the earnings and macro
+warnings, and say what the replays leave out: earnings, news, shocks, and
+streaks of calm or panic (each day is drawn on its own).
+
 ## What it reads and writes
 
 | file | what |
 | --- | --- |
 | `trader/plan.json` | the plan from trader-exit: symbol, date, entry, entry_time / entry_bar, stop, stop_rule, target, target_r, opening range |
 | Yahoo chart API | one request: 60 days of 5-minute bars (`range=60d&interval=5m`), free and unofficial, can lag |
+| `trader/timemachine-swing.json` | `swing --write`: plan, data, volatility (VIX scale), one row per holding period, earnings, macro, explore |
 | `trader/timemachine.json` | with `--write`: `{plan, mc, history}` plus the verdict. `mc` holds the odds, percentiles, the fan-chart bands, 160 sample paths and a 24-bin histogram of the close |
 
 ## How it works

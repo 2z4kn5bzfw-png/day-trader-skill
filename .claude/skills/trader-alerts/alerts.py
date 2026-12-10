@@ -42,6 +42,18 @@ Quotes (free, delayed, unofficial; for alerts only, never for timing an order):
 NYSE calendar: the 2026 and 2027 holidays and 1:00 p.m. early closes as
 published at https://www.nyse.com/markets/hours-calendars (read 2026-10-13).
 Outside those years the clock says the holiday list is unknown.
+
+Other markets (markets.py): Xetra (.DE), Euronext Paris (.PA) and Amsterdam
+(.AS), London (.L) and Tokyo (.T), each with its own time zone, hours and
+2026/2027 holidays:
+    python3 alerts.py clock --market xetra           # also euronext, lse, tse
+    python3 alerts.py quote SAP.DE 7203.T            # tickers keep their exchange suffix
+    python3 alerts.py add --opening-bell --market tse
+    python3 alerts.py add --at 17:25 --market xetra --label "close SAP.DE"
+A rule with "market" rings on that exchange's clock and calendar ("at" is then
+local time there). Plan alerts for a non-US ticker use its exchange; a swing
+plan (hold_days) gets the stop and target alerts with no date and no flat-by
+alert. London prices are in pence (GBp), as Yahoo quotes them.
 """
 
 import argparse
@@ -56,6 +68,9 @@ import sys
 import time
 import urllib.error
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import markets  # noqa: E402  exchanges, clocks and calendars (a copy is in each skill that needs one)
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 PAUSE = 0.5    # seconds between requests: be polite to free endpoints
@@ -194,11 +209,13 @@ def market_status(now_utc):
 # ---------------------------------------------------------------- quotes
 
 def stooq_url(sym):
+    if markets.exchange_of(sym) != "NYSE":
+        raise AlertError("the stooq source covers US tickers only: use --source yahoo for %s" % sym.upper())
     return "https://stooq.com/q/l/?s=%s.us&f=sd2t2ohlcv&h&e=csv" % sym.lower().replace(".", "-")
 
 
 def yahoo_url(sym, host=YAHOO_HOSTS[0]):
-    return "https://%s/v8/finance/chart/%s?range=1d&interval=1d" % (host, sym.upper().replace(".", "-"))
+    return "https://%s/v8/finance/chart/%s?range=1d&interval=1d" % (host, markets.yahoo_symbol(sym))
 
 
 def parse_stooq(text, sym):
@@ -397,6 +414,11 @@ def validate(rule):
         raise AlertError("rule %s needs a numeric pct" % rule.get("id"))
     if t == "time" and _hhmm(rule.get("at")) is None:
         raise AlertError("rule %s needs \"at\" as a New York time like \"15:55\"" % rule.get("id"))
+    if rule.get("market"):
+        try:
+            markets.resolve(rule["market"])
+        except markets.MarketError as e:
+            raise AlertError("rule %s: %s" % (rule.get("id"), e))
     if rule.get("date") and not re.match(r"^\d{4}-\d{2}-\d{2}$", str(rule["date"])):
         raise AlertError("rule %s: date must be YYYY-MM-DD" % rule.get("id"))
 
@@ -425,34 +447,78 @@ def ring_time(rule, status):
     return at
 
 
+def rule_market(r):
+    """The exchange whose clock a rule follows: its "market", else its ticker's
+    exchange (SAP.DE -> XETRA), else the NYSE."""
+    if r.get("market"):
+        return markets.resolve(r["market"])
+    return markets.exchange_of(r["symbol"]) or "NYSE" if r.get("symbol") else "NYSE"
+
+
+def _rang_today_at(stamp, today, mk):
+    if mk == "NYSE":
+        return _rang_today(stamp, today)
+    if not stamp:
+        return False
+    try:
+        utc = datetime.datetime.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return stamp[:10] == today
+    return markets.to_local(mk, utc).date().isoformat() == today
+
+
+def _price(p, sym, q=None):
+    cur = (q or {}).get("currency") or markets.currency_of(sym) or "USD"
+    return "$%.2f" % p if cur == "USD" else markets.money(p, cur)
+
+
 def evaluate(rules, quotes, status, state, now_utc):
-    """Pure function. Returns (rings, new_state). Each ring: {id, symbol, message}."""
+    """Pure function. Returns (rings, new_state). Each ring: {id, symbol, message}.
+    `status` is the NYSE's; a rule with another "market" uses that exchange's clock."""
     state = json.loads(json.dumps(state or {}))
     rung = state.setdefault("rung", {})
-    today = status["date"]
-    local = to_eastern(now_utc)
     stamp = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
     rings = []
+    other = {}
     for r in rules:
         validate(r)
         rid = r.get("id") or "%s-%s" % (r.get("symbol", "market"), r["type"])
+        mk = rule_market(r)
+        if mk == "NYSE":
+            st, local, city = status, to_eastern(now_utc), "New York"
+        else:
+            if mk not in other:
+                other[mk] = markets.market_status(mk, now_utc)
+            st, local, city = other[mk], markets.to_local(mk, now_utc), markets.EXCHANGES[mk]["city"]
+        today = st["date"]
         if not active(r, today):
             continue
         typ = {"stop": "below", "target": "above"}.get(r["type"], r["type"])
         if typ == "opening_bell":
-            if status["open"] and not _rang_today(rung.get(rid), today):
-                rings.append({"id": rid, "symbol": "", "message": "Opening bell: the NYSE is open (%s New York)%s."
-                              % (status["now_new_york"], (", early close at 1:00 p.m. today, "
-                                                          + status["early_close"]) if status.get("early_close") else "")})
+            if st["open"] and not _rang_today_at(rung.get(rid), today, mk):
+                if mk == "NYSE":
+                    msg = "Opening bell: the NYSE is open (%s New York)%s." % (
+                        st["now_new_york"], (", early close at 1:00 p.m. today, " + st["early_close"])
+                        if st.get("early_close") else "")
+                else:
+                    msg = "Opening bell: %s is open (%s %s), closes %s%s." % (
+                        st["name"], st["now_local"], city, st["closes"],
+                        (" (half day: %s)" % st["early_close"]) if st.get("early_close") else "")
+                rings.append({"id": rid, "symbol": "", "message": msg})
                 rung[rid] = stamp
             continue
         if typ == "time":
-            at = ring_time(r, status)
-            if status.get("opens") and local.time() >= at and not _rang_today(rung.get(rid), today):
+            at = ring_time(r, st) if mk == "NYSE" else _hhmm(r.get("at"))
+            if r.get("before_close") and mk != "NYSE" and st.get("closes") and st.get("early_close"):
+                full = markets.EXCHANGES[mk]["close"]
+                shift = (datetime.datetime.combine(datetime.date(2000, 1, 1), markets._t(full)) -
+                         datetime.datetime.combine(datetime.date(2000, 1, 1), markets._t(st["closes"])))
+                at = (datetime.datetime.combine(datetime.date(2000, 1, 1), at) - shift).time()
+            if st.get("opens") and local.time() >= at and not _rang_today_at(rung.get(rid), today, mk):
                 label = r.get("label") or "time alert"
-                msg = "%s%s: it is %s New York (set for %s)" % (label[:1].upper(), label[1:],
-                                                                 local.strftime("%H:%M"), at.strftime("%H:%M"))
-                msg += (", the market closes at %s." % status["closes"]) if status["open"] else \
+                msg = "%s%s: it is %s %s (set for %s)" % (label[:1].upper(), label[1:],
+                                                          local.strftime("%H:%M"), city, at.strftime("%H:%M"))
+                msg += (", the market closes at %s." % st["closes"]) if st["open"] else \
                     ", the market has closed."
                 sym = str(r.get("symbol") or "").upper()
                 if sym:
@@ -471,9 +537,15 @@ def evaluate(rules, quotes, status, state, now_utc):
             if hit and rid not in rung:
                 word = "at or above" if typ == "above" else "at or below"
                 label = {"stop": "stop", "target": "target"}.get(r["type"], "alert level")
-                rings.append({"id": rid, "symbol": sym, "message": "%s %s $%.2f: %s your %s $%s%s."
-                              % (sym, "is" if status["open"] else "last", p, word, label, _n(r["price"]),
-                                 (" (" + r["note"] + ")") if r.get("note") else "")})
+                if mk == "NYSE":
+                    rings.append({"id": rid, "symbol": sym, "message": "%s %s $%.2f: %s your %s $%s%s."
+                                  % (sym, "is" if status["open"] else "last", p, word, label, _n(r["price"]),
+                                     (" (" + r["note"] + ")") if r.get("note") else "")})
+                else:
+                    rings.append({"id": rid, "symbol": sym, "message": "%s %s %s: %s your %s %s%s."
+                                  % (sym, "is" if st["open"] else "last", _price(p, sym, q), word, label,
+                                     _price(float(r["price"]), sym, q),
+                                     (" (" + r["note"] + ")") if r.get("note") else "")})
                 rung[rid] = stamp
             elif not hit and rid in rung and r.get("rearm"):
                 del rung[rid]
@@ -484,9 +556,13 @@ def evaluate(rules, quotes, status, state, now_utc):
             move = 100.0 * (p / float(ref) - 1)
             want = r.get("direction")
             hit = abs(move) >= r["pct"] and (not want or (want == "up") == (move > 0))
-            if hit and not _rang_today(rung.get(rid), today):
-                rings.append({"id": rid, "symbol": sym, "message": "%s moved %+.2f%% to $%.2f (from $%.2f)."
-                              % (sym, move, p, float(ref))})
+            if hit and not _rang_today_at(rung.get(rid), today, mk):
+                if mk == "NYSE":
+                    msg = "%s moved %+.2f%% to $%.2f (from $%.2f)." % (sym, move, p, float(ref))
+                else:
+                    msg = "%s moved %+.2f%% to %s (from %s)." % (sym, move, _price(p, sym, q),
+                                                                _price(float(ref), sym, q))
+                rings.append({"id": rid, "symbol": sym, "message": msg})
                 rung[rid] = stamp
     state["last_check"] = stamp
     return rings, state
@@ -510,11 +586,17 @@ def rules_from_plan(plan, cfg_flat_by=None):
         label = plan.get("%s_label" % key)
         out.append({"id": "%s-plan-%s" % (sym.lower(), key), "symbol": sym, "type": typ, "price": float(v),
                     "note": word + (": " + label if label else "")})
+    if plan.get("hold_days") or plan.get("style") == "swing":
+        # a swing plan holds for days: the stop and target stay armed, no flat-by alert
+        return out
+    mk = markets.exchange_of(sym) or "NYSE"
     flat = plan.get("flat_by") or cfg_flat_by or "15:55"
     if _hhmm(flat) is None:
         raise AlertError("the plan's flat_by %r is not a time like 15:55" % flat)
     out.append({"id": "%s-flat-by" % sym.lower(), "symbol": sym, "type": "time", "at": flat,
                 "label": "flat by close", "before_close": True})
+    if mk != "NYSE":
+        out[-1]["market"] = mk
     if plan.get("date"):
         for r in out:
             r["date"] = str(plan["date"])
@@ -543,6 +625,22 @@ def _dedupe(items):
 
 
 def cmd_clock(a):
+    if a.market and markets.resolve(a.market) != "NYSE":
+        st = markets.market_status(markets.resolve(a.market), parse_now(a.now))
+        if a.json:
+            print(json.dumps(st, indent=2))
+            return 0 if st["open"] else 1
+        print("%s %s (%s): %s %s, %s." % (st["city"], st["now_local"], st["weekday"], st["name"],
+                                          "OPEN" if st["open"] else "closed", st["reason"]))
+        if st.get("opens"):
+            print("Today's session: %s to %s %s time%s%s." % (
+                st["opens"], st["closes"], st["city"], (", lunch break %s" % st["lunch"]) if st.get("lunch") else "",
+                (" (half day: %s)" % st["early_close"]) if st.get("early_close") else ""))
+        if not st["open"] and st.get("next_open"):
+            print("Next open: %s %s time." % (st["next_open"], st["city"]))
+        if not st["calendar_known"]:
+            print("Holiday list covers %s only." % " and ".join(map(str, markets.CALENDAR_YEARS)))
+        return 0 if st["open"] else 1
     st = market_status(parse_now(a.now))
     if a.json:
         print(json.dumps(st, indent=2))
@@ -575,8 +673,9 @@ def cmd_quote(a):
             if q:
                 chg = ""
                 if q.get("prev_close"):
-                    chg = " (%+.2f%% vs prev close $%.2f)" % (100.0 * (q["price"] / q["prev_close"] - 1), q["prev_close"])
-                print("%-6s $%.2f%s  %s  [%s]" % (s, q["price"], chg, q.get("time", ""), q["source"]))
+                    chg = " (%+.2f%% vs prev close %s)" % (100.0 * (q["price"] / q["prev_close"] - 1),
+                                                           _price(q["prev_close"], s, q))
+                print("%-6s %s%s  %s  [%s]" % (s, _price(q["price"], s, q), chg, q.get("time", ""), q["source"]))
         for e in errors:
             print("error: " + e)
         if a.write and quotes:
@@ -644,13 +743,24 @@ def cmd_add(a):
         print("Run alerts.py check every few minutes while the trade is open (a scheduled task or /loop). "
               "Free quotes are delayed; the broker's bracket orders are what actually stop you out.")
         return 0
+    mk = None
+    if a.market:
+        try:
+            mk = markets.resolve(a.market)
+        except markets.MarketError as e:
+            raise AlertError(str(e))
     if a.opening_bell:
-        rule = {"id": a.id or "opening-bell", "type": "opening_bell"}
+        rule = {"id": a.id or ("opening-bell" if mk in (None, "NYSE") else "opening-bell-%s" % mk.lower()),
+                "type": "opening_bell"}
+        if mk and mk != "NYSE":
+            rule["market"] = mk
     elif a.at:
         if _hhmm(a.at) is None:
-            raise AlertError("--at wants a New York time like 15:55")
+            raise AlertError("--at wants a time like 15:55 (New York, or the --market's local time)")
         rule = {"id": a.id or ("time-%s" % a.at.replace(":", "")), "type": "time", "at": a.at,
                 "label": a.label or "time alert"}
+        if mk and mk != "NYSE":
+            rule["market"] = mk
         if a.symbol:
             rule["symbol"] = a.symbol.upper()
         if a.before_close:
@@ -725,7 +835,8 @@ def main(argv=None):
         p.add_argument("--now", help="pretend it is this time (no offset = New York time)")
         p.add_argument("--json", action="store_true")
 
-    p = sub.add_parser("clock", help="is the NYSE open?")
+    p = sub.add_parser("clock", help="is the NYSE (or --market) open?")
+    p.add_argument("--market", help="nyse (default), xetra, euronext, lse or tse")
     p.add_argument("--now")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("quote", help="latest delayed quotes")
@@ -761,6 +872,7 @@ def main(argv=None):
     p.add_argument("--before-close", action="store_true",
                    help="a time alert that moves 3 hours earlier on a 1:00 p.m. early close")
     p.add_argument("--date", help="watch this rule on this New York date only (YYYY-MM-DD)")
+    p.add_argument("--market", help="--at / --opening-bell on this exchange's clock: xetra, euronext, lse, tse")
     p.add_argument("--direction", choices=["up", "down"])
     p.add_argument("--rearm", action="store_true")
     p.add_argument("--note")

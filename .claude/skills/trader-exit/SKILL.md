@@ -11,8 +11,11 @@ description: >-
   Budget Manager and Price Alerts. Long side only. Use when the user says
   "where's my stop", "set my stop and target", "plan the exit", "when do I get
   out", "stop loss", "what's my R", "risk reward", or right after
-  /trader-entry triggers, before /trader-timemachine.
-argument-hint: "[--stop or-mid|or-low|price:X|pct:X|atr:K] [--target 2R|1R|price:X]"
+  /trader-entry triggers, before /trader-timemachine. Also swing plans held
+  for several trading days (--hold-days N, daily ATR stop, no flat-by) and
+  stocks on Xetra (.DE), Euronext (.PA, .AS), London (.L) and Tokyo (.T),
+  in their own currency.
+argument-hint: "[--stop or-mid|or-low|price:X|pct:X|atr:K] [--target 2R|1R|price:X] [--hold-days N]"
 ---
 
 # trader-exit
@@ -37,6 +40,31 @@ python3 "${CLAUDE_SKILL_DIR}/exit.py" show                          # the curren
 Other flags: `--flat-by 15:55`, `--json`, `--now "2026-10-19 10:15"` (New
 York time), `--entry PRICE` with a waiting entry.json to plan ahead, `--setup
 level`, `--offline FILE` (a saved Yahoo chart JSON for an ATR stop).
+
+## Swing plans (hold for days)
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/exit.py" plan --symbol SAP.DE --entry 230 --stop price:220 --target price:250 --hold-days 10 --write
+python3 "${CLAUDE_SKILL_DIR}/exit.py" plan --symbol AAPL --hold-days 15 --write     # latest price, 2 x daily ATR stop, 2R
+```
+
+`--hold-days N` makes a swing plan: held for up to N trading days instead of
+flat by the close. It uses daily bars: `atr:K` is K times the 14-day ATR
+(the default stop is `atr:2`; `price:X` and `pct:X` work as usual, the
+opening-range stops do not). Without `--entry` it plans from the latest
+price. The plan gets `"style": "swing"`, `hold_days`, `exit_by` (the Nth
+trading day on the stock's own exchange), `market` and `currency`, and no
+`flat_by`. Next: `timemachine.py swing` replays it over those days, then
+trader-budget sizes it. Remind the user that a position held overnight can
+gap past its stop, and that earnings inside the window can move it a lot.
+
+## Other exchanges
+
+Tickers keep their exchange suffix: `SAP.DE` (Xetra), `AIR.PA` / `ASML.AS`
+(Euronext), `VOD.L` (London, prices in pence), `7203.T` (Tokyo). Prices
+print in the stock's currency. A day plan's flat-by is 5 minutes before that
+exchange's close in its local time (Xetra 17:25, London 16:25, Tokyo
+15:25), and the plan records `market` and `currency`.
 
 ## What it reads and writes
 

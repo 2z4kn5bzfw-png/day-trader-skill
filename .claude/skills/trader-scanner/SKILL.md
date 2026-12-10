@@ -12,7 +12,7 @@ description: >-
   "what is breaking out", "opening range breakouts", "scan for bull flags",
   "oversold stocks", "pre-market scan", "build my watchlist", "what should I
   look at today", or at the start of a trading day before /trader-news.
-argument-hint: "[universe | daily | orb] [--at HH:MM]"
+argument-hint: "[universe | daily | orb] [--at HH:MM] [--index dax40|mdax|eurostoxx50|nikkei225]"
 ---
 
 # trader-scanner
@@ -41,6 +41,26 @@ Flags: `--min-price 5` and `--min-volume` (daily 1,000,000, orb 0),
 to read saved Yahoo files, `--no-write`, `--show N`, `--json`. Exit code 0
 when the scan found something, 1 when it found nothing or could not run (the
 reason is one plain line).
+
+## Index watchlists: DAX 40, MDAX, Euro Stoxx 50, Nikkei 225
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/scan.py" daily --index dax40
+python3 "${CLAUDE_SKILL_DIR}/scan.py" daily --index mdax
+python3 "${CLAUDE_SKILL_DIR}/scan.py" daily --index eurostoxx50
+python3 "${CLAUDE_SKILL_DIR}/scan.py" daily --index nikkei225 --show 20
+python3 "${CLAUDE_SKILL_DIR}/scan.py" daily --watchlist "${CLAUDE_SKILL_DIR}/watchlists/dax40.txt" --min-volume 500000
+```
+
+The lists live in `watchlists/` (one `SYMBOL|Name` a line, Yahoo tickers
+with their exchange suffix: `.DE`, `.PA`, `.AS`, `.MI`, `.MC`, `.T` ...),
+taken from Wikipedia on 2026-12-10. Index members change a few times a year:
+refresh a list before relying on it. With `--index` the price and volume
+floors default to 0 (index members are liquid, and prices are in EUR or
+JPY); pass `--min-price` / `--min-volume` to set them. Each stock's daily
+bars are dated on its own exchange's calendar, and today's bar waits for
+that exchange's close. The opening-range scan (`orb`) knows the NYSE session
+only and refuses non-US tickers.
 
 ## What it reads and writes
 

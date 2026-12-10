@@ -12,7 +12,7 @@ description: >-
   trade", "how much should I buy", "I have $5,000", "I only want to risk $50
   a trade", "set my rules", "keep 10% in cash", or after /trader-exit writes
   a plan.
-argument-hint: "[budget in dollars]"
+argument-hint: "[budget in dollars] [--fx RATE for a non-USD stock]"
 ---
 
 # trader-budget
@@ -36,6 +36,24 @@ python3 "${CLAUDE_SKILL_DIR}/size.py" --weights AAPL=40,KO=60 --config split.jso
 
 `--now "2026-10-19 10:15"` pins the clock (New York time). A plan for
 another day is refused: make a new one with trader-exit.
+
+## Swing plans and other currencies
+
+- A swing plan (trader-exit `--hold-days N`) is sized the same way. It may
+  be from an earlier day until its `exit_by`, there is no flat-by, and the
+  proposed bracket order is good-till-cancelled (`gtc`) instead of `day`.
+- A stock in another currency (SAP.DE in EUR, 7203.T in JPY, VOD.L in
+  pence) is sized against your limits in your account currency
+  (`account_currency` in the config, default USD). Give the exchange rate:
+  `--fx 1.08` means 1.08 USD per 1 EUR (per 1 GBP for London, the pence are
+  divided by 100). `alerts.py quote EURUSD=X` shows today's rate. Without
+  `--fx` the sizing is refused rather than guessed.
+- trader-broker's broker trades US stocks only, so a non-US plan is sized but
+  no order is written: say so, and suggest logging it with trader-journal.
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/size.py" --plan trader/plan.json --fx 1.08
+```
 
 ## What it reads and writes
 

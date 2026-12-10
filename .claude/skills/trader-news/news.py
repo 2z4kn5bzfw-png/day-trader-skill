@@ -34,6 +34,20 @@ what you have seen (30 days), so an item shows once. Offline: --offline DIR
 reads yahoo-<TICKER>.xml, chart-<TICKER>.json, sec-<FORM>-<CIK>.xml and
 company_tickers.json from DIR. The tests use it.
 
+Macro calendar: rate decisions and other dates that move the whole market,
+for the next --macro-days (14), shown above the headlines and in --json:
+    python3 news.py --tickers SAP.DE AAPL --macro-days 30
+    python3 news.py --no-macro
+Built in (markets.py): Fed (FOMC) decisions at 14:00 New York and ECB
+decisions at 14:15 Frankfurt, from the two central banks' own calendars. The
+ECB shows when a watched ticker trades in the euro area. Inflation release
+dates (US CPI, euro-area HICP) are not built in: put them, or any other date,
+in trader/macro.json ({"events": [{"date", "time", "region", "kind", "name"}]}).
+
+Non-US tickers (SAP.DE, 7203.T, VOD.L) keep their exchange suffix for Yahoo
+headlines and prices; SEC filings exist for US companies only, so those are
+skipped quietly.
+
 Headlines are leads, not facts: open the story before acting, and treat
 nothing here as advice.
 """
@@ -51,6 +65,9 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import markets  # noqa: E402  exchanges and the macro calendar (a copy is in each skill that needs one)
 
 YAHOO = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%s&region=US&lang=en-US"
 CHART = "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=1d&interval=5m"
@@ -192,7 +209,7 @@ class Fetcher(object):
 
 
 def yahoo_symbol(ticker):
-    return ticker.upper().replace(".", "-")
+    return markets.yahoo_symbol(ticker)
 
 
 def cik_map(fetcher, state):
@@ -393,6 +410,8 @@ def collect(fetcher, watch, state, sec=True, forms=("8-K",), count=10, errors=No
             errors.append("SEC ticker list: %s" % exc)
             ciks = {}
         for t in sorted(watch):
+            if markets.exchange_of(t) != "NYSE":
+                continue  # SEC EDGAR covers US companies only
             cik = ciks.get(t)
             if not cik:
                 if ciks:
@@ -446,10 +465,40 @@ def render_moves(moves, move_pct=MOVE_PCT):
     return out
 
 
-def render(items, errors, now, moves=None, move_pct=MOVE_PCT):
+def macro_window(watch, now, days=14, path="trader/macro.json"):
+    """Macro events from today (New York) to `days` ahead, for the regions the
+    watched tickers trade in (the Fed always, the ECB for euro-area listings,
+    every region for London and Tokyo)."""
+    regions = set()
+    for t in watch:
+        regions.update(markets.regions_for(t))
+    today = to_eastern(now).date()
+    events = markets.load_macro(path)
+    return markets.macro_between(today, today + _dt.timedelta(days=days), events, sorted(regions) or ["US"])
+
+
+def render_macro(events, now, days=14):
+    today = to_eastern(now).date().isoformat()
+    tomorrow = (to_eastern(now).date() + _dt.timedelta(days=1)).isoformat()
+    out = ["Macro calendar, next %d days:" % days]
+    if not events:
+        out.append("  nothing in the built-in or trader/macro.json dates")
+    for e in events:
+        when = "TODAY" if e["date"] == today else "tomorrow" if e["date"] == tomorrow else ""
+        out.append("  %s %s %-10s %-4s %s%s" % (
+            e["date"], (e.get("time") or "").rjust(5), (e.get("tz") or ""), e.get("region") or "", e["name"],
+            ("  <- " + when) if when else ""))
+    if not any(e.get("kind") == "inflation" for e in events):
+        out.append("  (inflation dates are not built in: add US CPI / euro HICP to trader/macro.json)")
+    return out
+
+
+def render(items, errors, now, moves=None, move_pct=MOVE_PCT, macro=None, macro_days=14):
     out = render_moves(moves or [], move_pct)
     if out:
         out.append("")
+    if macro is not None:
+        out += render_macro(macro, now, macro_days) + [""]
     if not items:
         out.append("Nothing new.")
     for it in items:
@@ -497,6 +546,9 @@ def main(argv=None):
     ap.add_argument("--now", help="ISO time, for reproducible runs")
     ap.add_argument("--dry-run", action="store_true", help="do not update the state file")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--macro-days", type=int, default=14, help="macro dates this many days ahead (14)")
+    ap.add_argument("--macro-file", default="trader/macro.json", help="your own macro dates (inflation ...)")
+    ap.add_argument("--no-macro", action="store_true", help="skip the macro calendar")
     args = ap.parse_args(argv)
 
     if args.tickers:
@@ -524,13 +576,19 @@ def main(argv=None):
     items = dedupe(tag(items, watch))
     shown = select(items, state, now, hours=args.hours, show_all=args.all)
     moves = [] if args.no_moves else collect_moves(fetcher, watch, errors)
+    macro = None
+    if not args.no_macro:
+        try:
+            macro = macro_window(watch, now, args.macro_days, args.macro_file)
+        except markets.MarketError as exc:
+            errors.append("macro calendar: %s" % exc)
     if args.json:
         mv = [dict(m, time=m["time"].isoformat() if m.get("time") else None,
                    moving=abs(m["pct"]) >= args.move_pct) for m in moves]
         print(json.dumps({"checked": now.isoformat(), "moves": mv, "items": _json_ready(shown),
-                          "notes": errors}, indent=2))
+                          "macro": macro or [], "notes": errors}, indent=2))
     else:
-        sys.stdout.write(render(shown, errors, now, moves, args.move_pct))
+        sys.stdout.write(render(shown, errors, now, moves, args.move_pct, macro, args.macro_days))
     if not args.dry_run:
         remember(items, state, now)
         folder = os.path.dirname(args.state)

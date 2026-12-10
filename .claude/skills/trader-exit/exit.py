@@ -34,6 +34,18 @@ or lose. On a 1:00 p.m. early close it moves up with the close (12:55).
 "min_reward_risk" in the config (default 1.0) only warns here; trader-risk
 enforces it.
 
+Swing plans (--hold-days N): hold for up to N trading days instead of
+flat by the close. Daily bars: atr:K is K times the 14-day ATR (the default
+stop is atr:2), price:X and pct:X work as above. No flat_by; the plan gets
+hold_days and exit_by (the Nth trading day on the stock's own exchange).
+Without --entry it plans from the latest price.
+    python3 exit.py plan --symbol SAP.DE --entry 230 --stop price:220 --target price:250 --hold-days 10
+    python3 exit.py plan --symbol AAPL --hold-days 15 --stop atr:2 --target 2R --write
+
+Other exchanges (markets.py): .DE Xetra, .PA / .AS Euronext, .L London (prices
+in pence), .T Tokyo. Prices print in the stock's currency; a day plan's
+flat_by is 5 minutes before that exchange's close, in its local time.
+
 A stop is a plan, not a guarantee: a gap or a fast market can fill past it.
 Exit codes: plan 0 = a plan, 1 = refused or an error. show 0 = a plan exists.
 """
@@ -50,10 +62,14 @@ import urllib.error
 import urllib.request
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR, ROUND_HALF_UP
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import markets  # noqa: E402  exchanges, clocks and calendars (a copy is in each skill that needs one)
+
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 BACKOFF = 5.0
 HOSTS = ("query2", "query1")
 INTERVALS = {"1m": 60, "5m": 300}
+SWING_MAX_DAYS = 60
 DEFAULTS = {"flat_by": "15:55", "min_reward_risk": 1.0}
 ATR_BARS = 14
 MIN_RISK_PCT = Decimal("0.05")     # risk under 0.05% of the price is inside the spread's noise
@@ -391,7 +407,7 @@ def read_text(path):
 
 
 def load_chart(sym, interval, day, offline=None):
-    ysym = sym.upper().replace(".", "-")
+    ysym = markets.yahoo_symbol(sym)
     if offline:
         path = offline
         if os.path.isdir(offline):
@@ -407,6 +423,8 @@ def load_chart(sym, interval, day, offline=None):
     else:
         back = (to_eastern(utc_now()).date() - day).days
         rng = "1d" if back <= 0 else "5d" if back <= 6 else "1mo" if back <= 28 else "60d"
+        if interval == "1d":
+            rng = "6mo"
         if interval == "1m" and back > 6:
             raise PlanError("Yahoo keeps 1-minute bars for about a week")
         text = yahoo_get("/v8/finance/chart/%s?range=%s&interval=%s" % (ysym, rng, interval))
@@ -436,7 +454,8 @@ def load_chart(sym, interval, day, offline=None):
         h, lo = at("high", i), at("low", i)
         bars.append({"t": int(t), "h": float(c if h is None else h), "l": float(c if lo is None else lo),
                      "c": float(c)})
-    return {"bars": bars, "data_time": meta.get("regularMarketTime")}
+    return {"bars": bars, "data_time": meta.get("regularMarketTime"), "price": meta.get("regularMarketPrice"),
+            "currency": meta.get("currency")}
 
 
 def session_bars(chart, day, interval, upto_slot=None, now_utc=None):
@@ -562,9 +581,104 @@ def gather(a):
     return info
 
 
+def build_swing_plan(a, now_utc, cfg):
+    """A plan held for up to --hold-days trading days: daily ATR, no flat_by."""
+    if a.side in ("sell", "short"):
+        raise PlanError("v2 plans longs only: no stops above a short entry. Plan a buy instead.")
+    try:
+        hold = int(a.hold_days)
+    except (TypeError, ValueError):
+        raise PlanError("--hold-days wants a number of trading days, like 10")
+    if not 1 <= hold <= SWING_MAX_DAYS:
+        raise PlanError("--hold-days wants 1 to %d trading days" % SWING_MAX_DAYS)
+    if a.symbol:
+        sym, entry, setup, src = a.symbol.upper(), a.entry, a.setup or "swing", "flags"
+    else:
+        info = gather(a)
+        sym, entry, setup, src = info["symbol"], info["entry"], a.setup or info["setup"], info["source"]
+    ex = markets.exchange_of(sym)
+    if ex is None:
+        raise PlanError("%s: that exchange suffix is not supported (NYSE/Nasdaq, .DE, .PA, .AS, .L, .T)" % sym)
+    stop_rule, stop_param = parse_stop(a.stop or "atr:2")
+    if stop_rule in ("or_mid", "or_low"):
+        raise PlanError("a swing plan has no opening range: give --stop price:X, pct:X or atr:K")
+    target_rule, target_param = parse_target(a.target or "2R")
+    local_today = datetime.date.fromisoformat(markets.market_status(ex, now_utc)["date"])
+    try:
+        day = datetime.date.fromisoformat(a.date) if a.date else local_today
+    except ValueError:
+        raise PlanError("date wants YYYY-MM-DD, not %r" % a.date)
+    atr = atr_n = None
+    chart = None
+    if entry is None or stop_rule == "atr":
+        chart = load_chart(sym, "1d", day, a.offline)
+    if entry is None:
+        if not chart.get("price"):
+            raise PlanError("no latest price for %s: give --entry PRICE" % sym)
+        entry = chart["price"]
+    if stop_rule == "atr":
+        st = markets.market_status(ex, now_utc)
+        bars = [b for b in chart["bars"]
+                if not (markets.to_local(ex, utc_of(b["t"])).date().isoformat() == st["date"] and not
+                        st["reason"] == "after the close")]
+        if len(bars) < 3:
+            raise PlanError("an atr stop needs at least 3 finished daily bars of %s; found %d" % (sym, len(bars)))
+        atr, atr_n = atr_of(bars)
+    c = compute(entry, stop_rule, stop_param, target_rule, target_param, None, None, atr, atr_n)
+    if stop_rule == "atr":
+        c["stop_label"] = c["stop_label"].replace("ATR(%d)" % atr_n, "the %d-day ATR" % atr_n)
+        c["stop_detail"] = c["stop_detail"].replace("bars to the entry", "trading days")
+    cur = (chart or {}).get("currency") or markets.EXCHANGES[ex]["currency"]
+    if cur != "USD":
+        c["stop_detail"] = c["stop_detail"].replace("$", cur + " ")
+    exit_by = markets.add_trading_days(ex, day, hold)
+    plan = {"created_by": "trader-exit", "symbol": sym, "side": "buy", "date": day.isoformat(), "style": "swing",
+            "setup": setup, "entry": float(c["entry"]), "entry_time": None, "entry_bar": None, "interval": "1d",
+            "opening_range": None, "stop": float(c["stop"]), "stop_rule": stop_rule, "stop_label": c["stop_label"],
+            "target": float(c["target"]), "target_r": float(c["target_r"]), "target_label": c["target_label"],
+            "risk_per_share": float(c["risk"]), "reward_risk": float(c["reward_risk"]), "flat_by": None,
+            "hold_days": hold, "exit_by": exit_by.isoformat(), "market": ex, "currency": cur,
+            "stop_detail": c["stop_detail"], "source": src,
+            "created_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), "note": NOTE}
+    if atr is not None:
+        plan["atr"] = round(atr, 4)
+        plan["atr_bars"] = atr_n
+    warnings = []
+    mrr = cfg.get("min_reward_risk")
+    try:
+        if mrr is not None and c["reward_risk"] < D(mrr):
+            warnings.append("Reward:risk %s is under your min_reward_risk %s in the config: trader-risk checks that."
+                            % (ratio(c["reward_risk"]), num(D(mrr))))
+    except PlanError:
+        pass
+    if day != local_today:
+        warnings.append("This plan starts %s, not today (%s on %s)." % (day.isoformat(), local_today.isoformat(), ex))
+    warnings.append("Held overnight: a gap at the open can jump past the stop, and earnings inside the %d days "
+                    "can move it a lot (timemachine.py swing checks the dates)." % hold)
+    return plan, warnings
+
+
+def local_flat_by(ex, day, explicit, entry_time):
+    """A non-US day plan: flat by 5 minutes before that exchange's close (its local time)."""
+    s = markets.session(ex, day)
+    if not s:
+        raise PlanError("%s is closed on %s (%s)" % (ex, day, markets.trading_day(ex, day)[1]))
+    close_dt = datetime.datetime.combine(day, s[1])
+    t = parse_hhmm(explicit, "--flat-by") if explicit else (close_dt - datetime.timedelta(minutes=5)).time()
+    if datetime.datetime.combine(day, t) >= close_dt:
+        raise PlanError("--flat-by %s is at or after the %s close on %s" % (hm(t), hm(s[1]), day))
+    if entry_time and entry_time >= t:
+        raise PlanError("the entry at %s is at or after your flat-by %s: there is no time left to hold it"
+                        % (ampm(entry_time), hm(t)))
+    return hm(t), "%s local time, 5 minutes before the %s close" % (markets.EXCHANGES[ex]["city"], hm(s[1])) \
+        if not explicit else ""
+
+
 def build_plan(a, now_utc):
-    info = gather(a)
     cfg = read_config(a.config)
+    if getattr(a, "hold_days", None) is not None:
+        return build_swing_plan(a, now_utc, cfg)
+    info = gather(a)
     stop_text = a.stop
     if not stop_text:
         if info["setup"] != "orb":
@@ -592,7 +706,11 @@ def build_plan(a, now_utc):
         atr, atr_n = atr_of(bars)
     c = compute(info["entry"], stop_rule, stop_param, target_rule, target_param, info["or_high"], info["or_low"],
                 atr, atr_n)
-    flat_by, flat_note = resolve_flat_by(day, a.flat_by, cfg, entry_time)
+    ex = markets.exchange_of(info["symbol"]) or "NYSE"
+    if ex == "NYSE":
+        flat_by, flat_note = resolve_flat_by(day, a.flat_by, cfg, entry_time)
+    else:
+        flat_by, flat_note = local_flat_by(ex, day, a.flat_by, entry_time)
     orr = None
     if info["or_high"] is not None and info["or_low"] is not None:
         orr = {"high": float(cents(info["or_high"])), "low": float(cents(info["or_low"])),
@@ -605,6 +723,10 @@ def build_plan(a, now_utc):
             "target": float(c["target"]), "target_r": float(c["target_r"]), "target_label": c["target_label"],
             "risk_per_share": float(c["risk"]), "reward_risk": float(c["reward_risk"]), "flat_by": flat_by,
             "stop_detail": c["stop_detail"], "created_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), "note": NOTE}
+    if ex != "NYSE":
+        plan["market"] = ex
+        plan["currency"] = markets.EXCHANGES[ex]["currency"]
+        plan["stop_detail"] = plan["stop_detail"].replace("$", plan["currency"] + " ")
     if atr is not None:
         plan["atr"] = round(atr, 4)
         plan["atr_bars"] = atr_n
@@ -625,8 +747,22 @@ def build_plan(a, now_utc):
 
 
 def describe(plan):
+    cur = plan.get("currency") or "USD"
+    if cur != "USD":
+        global money
+        usd_money = money
+        money = lambda x: markets.money(float(x), cur)  # noqa: E731
+        try:
+            return _describe(plan)
+        finally:
+            money = usd_money
+    return _describe(plan)
+
+
+def _describe(plan):
     day = datetime.date.fromisoformat(plan["date"])
-    setup = {"orb": "opening-range breakout", "level": "close above a level"}.get(plan["setup"], plan["setup"])
+    setup = {"orb": "opening-range breakout", "level": "close above a level",
+             "swing": "swing trade"}.get(plan["setup"], plan["setup"])
     e = D(plan["entry"])
     risk = D(plan["risk_per_share"])
     pct = (risk / e * 100).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -635,15 +771,22 @@ def describe(plan):
         when = " at %s" % plan["entry_time"]
         if plan.get("entry_bar") is not None:
             when += " (bar %d)" % plan["entry_bar"]
-    out = ["Exit plan: %s long, %s, %s on %s bars" % (
-        plan["symbol"], day.strftime("%a %Y-%m-%d"), setup, "5-minute" if plan["interval"] == "5m" else "1-minute")]
+    bars = {"5m": "5-minute", "1m": "1-minute", "1d": "daily"}.get(plan["interval"], plan["interval"])
+    out = ["Exit plan: %s long, %s, %s on %s bars" % (plan["symbol"], day.strftime("%a %Y-%m-%d"), setup, bars)]
     out.append("  Entry         %s%s" % (money(plan["entry"]), when))
     out.append("  Stop          %s  %s%s" % (money(plan["stop"]), plan["stop_label"],
                                              (": " + plan["stop_detail"]) if plan.get("stop_detail") else ""))
     out.append("  Target        %s  %s" % (money(plan["target"]), plan["target_label"]))
     out.append("  Risk a share  %s (%s%% of the entry)" % (money(plan["risk_per_share"]), pct))
     out.append("  Reward:risk   %s" % ratio(plan["reward_risk"]))
-    out.append("  Flat by       %s ET, win or lose: no overnight hold" % plan["flat_by"])
+    if plan.get("hold_days"):
+        out.append("  Hold          up to %d trading days, out by the close on %s at the latest"
+                   % (plan["hold_days"], plan.get("exit_by") or "?"))
+    elif plan.get("market") and plan["market"] != "NYSE":
+        out.append("  Flat by       %s %s time, win or lose: no overnight hold"
+                   % (plan["flat_by"], markets.EXCHANGES[plan["market"]]["city"]))
+    else:
+        out.append("  Flat by       %s ET, win or lose: no overnight hold" % plan["flat_by"])
     out.append("Set before the entry. If price hits the stop, you are out; never move it further away.")
     out.append(NOTE)
     return out
@@ -677,7 +820,8 @@ def cmd_show(a):
         print("No plan at %s yet. Make one: exit.py plan --write" % a.plan)
         return 1
     plan = read_json(a.plan, "plan")
-    for k in ("symbol", "date", "entry", "stop", "target", "risk_per_share", "reward_risk", "flat_by"):
+    for k in ("symbol", "date", "entry", "stop", "target", "risk_per_share", "reward_risk",
+              "hold_days" if plan.get("style") == "swing" else "flat_by"):
         if plan.get(k) is None:
             raise PlanError("%s is missing %r: make a new plan with exit.py plan --write" % (a.plan, k))
     if a.json:
@@ -710,6 +854,7 @@ def main(argv=None):
     p.add_argument("--stop", help="or-mid (orb default), or-low, price:X, pct:X, atr:K")
     p.add_argument("--target", help="2R (default), 1R, 1.5R, price:X")
     p.add_argument("--flat-by", help="HH:MM New York (default: config flat_by, 15:55)")
+    p.add_argument("--hold-days", type=int, help="a swing plan: hold up to N trading days (daily bars, no flat-by)")
     p.add_argument("--config", default="trader/config.json")
     p.add_argument("--offline", metavar="PATH", help="saved Yahoo chart JSON for an atr stop")
     p.add_argument("--now", help='pretend it is this New York time, e.g. "2026-10-19 10:15"')

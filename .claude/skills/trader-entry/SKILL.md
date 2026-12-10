@@ -121,6 +121,8 @@ and the trigger moves to 10:35 AM at 365.75 (the 10:30 bar, 7.98x).
 - A signal is information, not an order, and not a promise. Nothing here
   promises winning trades or money.
 - Long side only. v2 plans longs only. If the user wants a short, say that.
+- NYSE/Nasdaq only. A ticker on Xetra (.DE), Euronext (.PA, .AS), London (.L) or Tokyo (.T) is refused
+  with a pointer to the swing route: `trader-exit plan --hold-days N`, then `timemachine.py swing`.
 - One trigger per setup per day: the first close above. Later closes do not
   reset it.
 - Never call an entry early because a bar looks like it will close above.

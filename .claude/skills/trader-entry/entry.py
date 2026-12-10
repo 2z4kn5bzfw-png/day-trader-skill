@@ -61,6 +61,9 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import markets  # noqa: E402  exchanges and Yahoo tickers (a copy is in each skill that needs one)
+
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 PAUSE = 0.5      # seconds between requests to the free endpoint
 BACKOFF = 5.0    # seconds before the one retry after an HTTP 429
@@ -228,7 +231,7 @@ def next_open(d):
 # ---------------------------------------------------------------- Yahoo
 
 def yahoo_symbol(sym):
-    return sym.upper().replace(".", "-")
+    return markets.yahoo_symbol(sym)
 
 
 def chart_path(sym, rng, interval):
@@ -351,9 +354,17 @@ def offline_file(path, sym):
     return path
 
 
+def us_only(sym):
+    """The entry timer watches the NYSE session (9:30 New York): refuse other exchanges plainly."""
+    if markets.exchange_of(sym) != "NYSE":
+        raise EntryError("%s trades on another exchange: the entry timer knows the NYSE session only. For a "
+                         "swing entry use trader-exit plan --hold-days N, then timemachine.py swing" % sym.upper())
+
+
 def get_chart(sym, interval, day=None, offline=None, today=None):
     """Bars for one ticker, from Yahoo (range=1d for today) or a saved file."""
     sym = sym.upper()
+    us_only(sym)
     if offline:
         f = offline_file(offline, sym)
         try:

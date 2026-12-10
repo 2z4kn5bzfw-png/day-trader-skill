@@ -10,7 +10,7 @@ description: >-
   the user says "any news on TSLA", "why is this moving", "what's the news on
   my watchlist", "morning briefing", "pre-market news", "monitor the news",
   "did anything break", "check the 8-Ks", or after /trader-scanner finds setups.
-argument-hint: "[tickers]"
+argument-hint: "[tickers] [--macro-days N]"
 ---
 
 # trader-news
@@ -28,6 +28,29 @@ python3 "${CLAUDE_SKILL_DIR}/news.py"                         # watchlist + plan
 python3 "${CLAUDE_SKILL_DIR}/news.py" --tickers TSLA NVDA --hours 12
 python3 "${CLAUDE_SKILL_DIR}/news.py" --no-sec --json
 ```
+
+## Macro calendar
+
+Every run also lists the dates that move the whole market for the next
+`--macro-days` (14): Fed (FOMC) rate decisions at 14:00 New York and ECB
+rate decisions at 14:15 Frankfurt, built in from the two central banks' own
+calendars (2026 and 2027). The ECB shows when a watched ticker trades in the
+euro area. A date today or tomorrow is flagged. Inflation releases (US CPI,
+euro-area HICP) are not built in, because their official calendars were not
+reachable when this was built: add them, or any other date, to
+`trader/macro.json`:
+
+```json
+{"events": [{"date": "2027-01-13", "time": "08:30", "tz": "New York", "region": "US",
+             "kind": "inflation", "name": "US CPI (December)"}]}
+```
+
+`--no-macro` skips it; `--json` adds a `macro` list. Tell the user when a
+rate decision or an inflation release is due during a planned trade: those
+days can swing every stock.
+
+Non-US tickers (SAP.DE, 7203.T, VOD.L) work for headlines and the price
+line; SEC filings exist for US companies only and are skipped for them.
 
 ## What it reads and writes
 

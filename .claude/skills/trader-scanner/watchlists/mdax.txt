@@ -1,0 +1,52 @@
+# MDAX constituents, 50 Yahoo Finance tickers. One SYMBOL|Name a line.
+# Source: https://de.wikipedia.org/wiki/MDAX (Xetra tickers checked against Yahoo), read 2026-12-10. Index members change: refresh before relying on it.
+AIXA.DE|Aixtron SE
+AT1.DE|Aroundtown S.A.
+AMV0.DE|Aumovio SE
+NDA.DE|Aurubis AG
+AG1.DE|Auto1 Group SE
+BC8.DE|Bechtle AG
+GBF.DE|Bilfinger SE
+EVD.DE|CTS Eventim AG & Co. KGaA
+DHER.DE|Delivery Hero SE
+LHA.DE|Deutsche Lufthansa AG
+DEZ.DE|Deutz AG
+DWS.DE|DWS Group GmbH & Co. KGaA
+ELG.DE|Elmos Semiconductor SE
+EVK.DE|Evonik Industries AG
+FTK.DE|Flatexdegiro AG
+FRA.DE|Fraport AG
+FNTN.DE|Freenet AG
+FPE3.DE|Fuchs SE
+HLE.DE|Hella GmbH & Co. KGaA
+HAG.DE|Hensoldt AG
+IOS.DE|Ionos Group SE
+JEN.DE|Jenoptik AG
+SDF.DE|K+S AG
+KGX.DE|Kion Group AG
+KBX.DE|Knorr-Bremse AG
+KRN.DE|Krones AG
+LXS.DE|Lanxess AG
+LEG.DE|LEG Immobilien AG
+NEM.DE|Nemetschek SE
+NDX1.DE|Nordex SE
+P911.DE|Porsche AG
+PAH3.DE|Porsche Automobil Holding SE
+PUM.DE|Puma SE
+RAA.DE|Rational AG
+R3NK.DE|Renk Group
+RRTL.DE|RTL Group S.A.
+SZG.DE|Salzgitter AG
+SRT3.DE|Sartorius AG
+SHA0.DE|Schaeffler AG
+WAF.DE|Siltronic AG
+SAX.DE|Ströer SE & Co. KGaA
+SMHN.DE|Suss Microtec SE
+TEG.DE|TAG Immobilien AG
+TLX.DE|Talanx AG
+TKA.DE|Thyssenkrupp AG
+TKMS.DE|TKMS AG & Co. KGaA
+8TRA.DE|Traton SE
+TUI1.DE|TUI AG
+UTDI.DE|United Internet AG
+WCH.DE|Wacker Chemie AG
