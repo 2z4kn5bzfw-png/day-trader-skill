@@ -122,8 +122,17 @@ class Calendars(unittest.TestCase):
 class Macro(unittest.TestCase):
     def test_built_in_dates(self):
         ev = m.macro_between("2026-12-10", "2026-12-31")
-        self.assertEqual([(e["date"], e["region"]) for e in ev], [("2026-12-17", "EU")])
+        self.assertEqual([(e["date"], e["time"], e["kind"]) for e in ev],
+                         [("2026-12-17", "11:00", "inflation"), ("2026-12-17", "14:15", "rates")])
         self.assertEqual(len(m.macro_between("2027-01-01", "2027-12-31", regions=("US",))), 8)
+
+    def test_euro_inflation_dates(self):
+        ev = [e for e in m.MACRO_EVENTS if e["kind"] == "inflation"]
+        self.assertEqual(len(ev), 25)
+        self.assertTrue(all(e["region"] == "EU" and e["time"] == "11:00" for e in ev))
+        flash = [e["date"] for e in ev if "flash" in e["name"]]
+        self.assertEqual(flash[:2], ["2027-01-06", "2027-02-02"])
+        self.assertIn("2027-01-19", [e["date"] for e in ev if "final" in e["name"]])
 
     def test_regions(self):
         self.assertEqual(m.regions_for("AAPL"), ("US",))
@@ -138,7 +147,8 @@ class Macro(unittest.TestCase):
                                        "kind": "inflation", "time": "08:30"}]}, fh)
             ev = m.load_macro(path)
             got = m.macro_between("2026-12-10", "2026-12-20", ev)
-            self.assertEqual([e["name"] for e in got], ["US CPI", "ECB rate decision"])
+            self.assertEqual([e["name"] for e in got], ["US CPI", "Euro-area inflation (HICP), final",
+                                                        "ECB rate decision"])
             self.assertEqual(got[0]["source"], path)
             with open(path, "w") as fh:
                 json.dump({"events": [{"date": "15.12.2026", "name": "x"}]}, fh)

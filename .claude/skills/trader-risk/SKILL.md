@@ -46,6 +46,16 @@ python3 "${CLAUDE_SKILL_DIR}/check.py" --now "2026-10-19 10:15"  # pin the clock
 | `trader/state/broker.json` | what was placed today: duplicates, trades per day, daily loss, day trades |
 | `trader/state/risk.json` | the verdicts it writes, with a fingerprint of each exact order |
 
+## Account currency and fees
+
+The limits, the cash and every money amount in the report are in
+`account_currency` (default EUR, as in the example config). The broker's
+orders and prices are in dollars, so check.py fetches the EURUSD=X rate from
+Yahoo and converts (`--fx 0.92` pins it, EUR per 1 USD). `fee_per_order`
+(default EUR 1) is paid on the buy and on the sell: both count in the loss at
+the stop, the same way trader-budget sizes. A dollar account:
+`"account_currency": "USD", "fee_per_order": 0`.
+
 ## Entries and exits
 
 An **entry** opens or adds to a position: a buy, or a sell that would go
@@ -120,7 +130,8 @@ not at the broker, a price too old to use, an early close today.
 ## Example: the reel
 
 The TSLA bracket from trader-budget at 10:15 AM on Monday 2026-10-19, on a
-fresh $5,000 paper account with the example config:
+fresh $5,000 paper account with the reel's dollar config (`"account_currency":
+"USD"`, no fee; the example config is in EUR now):
 
 ```
 PASS  #1 buy TSLA 8 shares, entry

@@ -710,7 +710,7 @@ def cmd_check(a):
             print("ALERT " + r["message"])
         if not rings:
             print("Nothing hit. %d rule(s) watched today%s." % (
-                len(watched), (", " + ", ".join("%s $%.2f" % (s, quotes[s]["price"]) for s in syms if s in quotes))
+                len(watched), (", " + ", ".join("%s %s" % (s, _price(quotes[s]["price"], s, quotes[s])) for s in syms if s in quotes))
                 if quotes else ""))
         for e in errors:
             print("error: " + e)

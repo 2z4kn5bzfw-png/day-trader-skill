@@ -31,14 +31,17 @@ python3 "${CLAUDE_SKILL_DIR}/news.py" --no-sec --json
 
 ## Macro calendar
 
+Built in: Fed and ECB rate decisions and euro-area inflation (Eurostat's
+flash estimate and the final HICP, 11:00 Frankfurt) through 2027. US CPI
+dates are not built in: bls.gov turns automated requests away and FRED lists
+only past releases, so the calendar says so; add them to `trader/macro.json`.
+
 Every run also lists the dates that move the whole market for the next
 `--macro-days` (14): Fed (FOMC) rate decisions at 14:00 New York and ECB
 rate decisions at 14:15 Frankfurt, built in from the two central banks' own
 calendars (2026 and 2027). The ECB shows when a watched ticker trades in the
-euro area. A date today or tomorrow is flagged. Inflation releases (US CPI,
-euro-area HICP) are not built in, because their official calendars were not
-reachable when this was built: add them, or any other date, to
-`trader/macro.json`:
+euro area. A date today or tomorrow is flagged. Add US CPI, or any other
+date, to `trader/macro.json`:
 
 ```json
 {"events": [{"date": "2027-01-13", "time": "08:30", "tz": "New York", "region": "US",

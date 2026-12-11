@@ -57,6 +57,20 @@ the data. Same plan, same data and same --seed give the same numbers on any
 machine. A simulation built from the stock's own recent bars is not a
 prediction: earnings, news and halts can do what the last 60 days never did.
 
+Costs and currency: the replays are per share in the stock's currency. On top,
+the report sizes the trade the way trader-budget would (your trader/config.json:
+max loss, budget, cash buffer, position cap; or --qty N), takes off the order
+fee twice (fee_per_order, default EUR 1 on the buy and on the sell) and
+converts into your account currency (account_currency, default EUR) at the
+live Yahoo rate (EURUSD=X; --fx RATE pins it). The swing replays also draw the
+exchange rate's move on the same past days as the stock's, so the result in
+euros carries the currency's swings; the report splits off that part.
+
+Without the trend: every replay is run a second time on the same days with the
+pool's average daily move taken out (each day divided by exp(mean log close
+change)). The gap between the two average R values is the part of the result
+that only comes from the stock having gone up (or down) in the past.
+
 Data: https://query2.finance.yahoo.com/v8/finance/chart/<T>?range=60d&interval=5m
 (unofficial and free, can lag; falls back to query1 on 429 or 5xx).
 --offline FILE reads a saved chart JSON (.json or .json.gz) instead.
@@ -348,6 +362,58 @@ def build_pool(sessions):
 
 def pct(a, q):
     return a[min(len(a) - 1, int(q * len(a)))]
+
+
+# ---------------------------------------------------------------- costs, currency, trend
+
+COST_DEFAULTS = {"budget": 5000, "cash_buffer_pct": 10, "max_position_pct": 75, "max_order_usd": 4000,
+                 "max_loss_per_trade_usd": 50, "account_currency": "EUR", "fee_per_order": 1.0}
+
+
+def load_costs_config(path):
+    """trader/config.json (the trader-budget rules) over the defaults; amounts in account_currency."""
+    c = dict(COST_DEFAULTS)
+    if path and os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except ValueError as e:
+            raise TMError("%s is not valid JSON: %s" % (path, e))
+        if isinstance(doc, dict):
+            c.update({k: v for k, v in doc.items() if v is not None})
+    return c
+
+
+def trade_size(entry, risk, cfg, unit):
+    """Whole shares the way trader-budget sizes them: the smallest of max loss
+    (after both fees), position cap, max order and cash after the buffer and
+    the buy fee. unit = account currency per 1 unit of the price."""
+    fee = float(cfg.get("fee_per_order") or 0)
+    budget = float(cfg.get("budget") or 0)
+    caps = []
+    ml = float(cfg.get("max_loss_per_trade_usd") or 0)
+    if ml:
+        caps.append(max(0.0, ml - 2 * fee) / (risk * unit))
+    if budget and cfg.get("max_position_pct"):
+        caps.append(budget * float(cfg["max_position_pct"]) / 100.0 / (entry * unit))
+    if cfg.get("max_order_usd"):
+        caps.append(float(cfg["max_order_usd"]) / (entry * unit))
+    if budget:
+        caps.append(max(0.0, budget * (1 - float(cfg.get("cash_buffer_pct") or 0) / 100.0) - fee) / (entry * unit))
+    return int(min(caps) + 1e-9) if caps else 0
+
+
+def detrend(pool):
+    """The same days with the average daily move taken out: every ratio divided
+    by exp(mean log close ratio), so the pool drifts neither up nor down."""
+    m = statistics.mean(math.log(c) for _, _, _, c in pool)
+    e = math.exp(m)
+    return [(o / e, h / e, l / e, c / e) for o, h, l, c in pool]
+
+
+def drift_of(pool):
+    m = statistics.mean(math.log(c) for _, _, _, c in pool)
+    return m
 
 
 def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=2, side="buy"):
@@ -680,8 +746,44 @@ def verdict_notes(mc):
     return notes
 
 
-def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=None, source="yahoo"):
-    """Chart JSON text + a normalized plan -> the timemachine.json document."""
+def intraday_costs(plan, mc, costs, fx, qty=None):
+    """Fees and the account currency for a day trade (the rate barely moves inside a
+    day, so today's rate is used). -> (info, warning)."""
+    acct = str(costs.get("account_currency") or "EUR")
+    fee = float(costs.get("fee_per_order") or 0)
+    if acct == "USD":
+        rate = 1.0
+    elif fx is None:
+        return None, "no %s rate: fees and the result in %s are left out (pass --fx RATE)" % (
+            markets.fx_pair(acct, "USD"), acct)
+    else:
+        rate = float(fx)
+    risk = plan["risk_per_share"]
+    if qty is None:
+        qty = trade_size(plan["entry"], risk, costs, rate)
+    if qty <= 0:
+        return None, "one share risks more than your max loss after fees: no size for the costs"
+    fees_r = 2 * fee / (qty * risk * rate)
+    avg = mc["avg_R"] * qty * risk * rate - 2 * fee
+    return {"account_currency": acct, "fx": None if acct == "USD" else rate, "qty": int(qty),
+            "fee_per_order": fee, "fees": round(2 * fee, 2), "fees_R": round(fees_r, 3),
+            "avg_R_after_fees": round(mc["avg_R"] - fees_r, 3), "avg_after_fees": round(avg, 2),
+            "position": round(qty * plan["entry"] * rate, 2)}, None
+
+
+def detrend_slots(pool):
+    """The 5-minute pool without its average bar-to-bar move (over every slot)."""
+    flat = [x for slot in pool for x in slot]
+    if not flat:
+        return pool
+    e = math.exp(statistics.mean(math.log(c) for _, _, _, c in flat))
+    return [[(o / e, h / e, l / e, c / e) for o, h, l, c in slot] for slot in pool]
+
+
+def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=None, source="yahoo",
+                 costs=None, fx=None, qty=None):
+    """Chart JSON text + a normalized plan -> the timemachine.json document.
+    costs: the trader-budget config (account_currency, fee_per_order, limits)."""
     if not 1 <= replays <= 1000000:
         raise TMError("--replays must be between 1 and 1,000,000")
     if not 0 <= window <= 10:
@@ -732,6 +834,11 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     mc = dict(mc, until=clock24(until_min), pool_sessions=len(sessions), pool_from=sessions[0][0],
               pool_to=sessions[-1][0],
               band_times=[clock24(OPEN_MIN + 5 * (j + 1)) for j in range(k, last + 1)])
+    flat = simulate(detrend_slots(pool), plan["entry"], plan["stop"], plan["target"], k, last, replays, seed,
+                    window, plan["side"])
+    mc["no_trend"] = {kk: flat[kk] for kk in ("p_target", "p_stop", "p_neither", "p_green", "avg_R")}
+    mc["trend_part_R"] = round(mc["avg_R"] - flat["avg_R"], 3)
+    cinfo, cwarn = intraday_costs(plan, mc, dict(COST_DEFAULTS) if costs is None else costs, fx, qty)
     rule = resolve_rule(plan, entry_day)
     plan_out = {kk: v for kk, v in plan.items() if v is not None}
     if rule:
@@ -754,6 +861,8 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         "history": history,
         "verdict": verdict(mc),
         "verdict_notes": verdict_notes(mc),
+        "costs": cinfo,
+        "costs_note": cwarn,
         "warnings": warn,
         "note": ("A simulation built from %s's own last %d full sessions. It is not a prediction: earnings, "
                  "news and halts can do things those sessions never did. Same seed, same numbers." % (sym, len(sessions))),
@@ -791,8 +900,23 @@ def report(doc):
         % (until, m["median_close"], m["p5_close"], m["p95_close"]),
         "  Average R: %+.3f (R = the %.2f risk: %sR at the target, -1R at the stop)."
         % (m["avg_R"], p["risk_per_share"], ("+%g" % m["r_at_target"]), ),
-        "",
     ]
+    if m.get("no_trend"):
+        nt = m["no_trend"]
+        lines.append("  Without the past trend (same bars, average move taken out): target first %s, stop first %s, "
+                     "average R %+.3f; the trend adds %+.3f." % (pc(nt["p_target"]), pc(nt["p_stop"]), nt["avg_R"],
+                                                                 m["trend_part_R"]))
+    ci = doc.get("costs")
+    if ci:
+        a = ci["account_currency"]
+        lines.append("  Costs: %d share%s (%s), fees %s an order = %s a round trip = %.3fR. Average R after fees "
+                     "%+.3f, about %s a trade%s." % (
+                         ci["qty"], "" if ci["qty"] == 1 else "s", markets.money(ci["position"], a),
+                         markets.money(ci["fee_per_order"], a),
+                         markets.money(ci["fees"], a), ci["fees_R"], ci["avg_R_after_fees"],
+                         markets.money(ci["avg_after_fees"], a),
+                         (" at %.4f %s per 1 USD" % (ci["fx"], a)) if ci.get("fx") else ""))
+    lines.append("")
     if h.get("rule"):
         ru = h["rule"]
         stop_words = {"or_mid": "opening-range midpoint", "or_low": "opening-range low",
@@ -808,7 +932,7 @@ def report(doc):
     else:
         lines.append("History: " + h.get("note", "skipped."))
     lines += ["", doc["verdict"]] + list(doc.get("verdict_notes") or []) + [""]
-    for w in doc.get("warnings") or []:
+    for w in (doc.get("warnings") or []) + ([doc["costs_note"]] if doc.get("costs_note") else []):
         lines.append("Note: " + w + ".")
     if doc["data"]["short_sessions_left_out"]:
         lines.append("Left out %d short session(s) (half days or gaps): %s."
@@ -956,25 +1080,39 @@ def scale_pool(pool, scale):
     return [(f(o), f(h), f(l), f(c)) for o, h, l, c in pool]
 
 
-def simulate_swing(pool, entry, stop, target, horizons=SWING_DAYS, replays=10000, seed=19):
+def simulate_swing(pool, entry, stop, target, horizons=SWING_DAYS, replays=10000, seed=19, fx_pool=None,
+                   cost=None):
     """Monte Carlo of whole trading days drawn from the stock's own history.
     Each day: a gap through the stop or the target fills at the open (worse or
     better than planned); inside the day the stop is checked before the target
     (a day that touches both counts as the stop). The path goes on after an exit
-    so the price at each horizon is the stock's, not the trade's."""
+    so the price at each horizon is the stock's, not the trade's.
+
+    fx_pool  the exchange rate's move on the same days (same index as pool):
+             the account-currency result moves with it
+    cost     {"qty", "unit", "fees"}: shares, account currency per 1 unit of the
+             price today, fees per round trip; adds an "account" block per horizon"""
     hs = sorted(set(int(h) for h in horizons))
     H = hs[-1]
     risk = entry - stop
     r_t = (target - entry) / risk
     rng = random.Random(seed)
-    choice = rng.choice
-    acc = {h: {"target": 0, "stop": 0, "open": 0, "R": [], "closes": []} for h in hs}
+    pick = rng.randrange          # the same draws as rng.choice(pool)
+    n = len(pool)
+    acc = {h: {"target": 0, "stop": 0, "open": 0, "R": [], "closes": [], "net": [], "net0": []} for h in hs}
     hset = set(hs)
+    if cost:
+        qty, unit, fees = cost["qty"], cost["unit"], cost["fees"]
     for _ in range(replays):
         p = entry
+        f = 1.0
         hit = fill = hit_day = None
+        f_hit = 1.0
         for day in range(1, H + 1):
-            o, hi, lo, c = choice(pool)
+            k = pick(n)
+            o, hi, lo, c = pool[k]
+            if fx_pool is not None:
+                f *= fx_pool[k]
             op, hp, lp, cp = p * o, p * hi, p * lo, p * c
             if hit is None:
                 if op <= stop:
@@ -987,16 +1125,22 @@ def simulate_swing(pool, entry, stop, target, horizons=SWING_DAYS, replays=10000
                     hit, fill = "target", target
                 if hit:
                     hit_day = day
+                    f_hit = f
             p = cp
             if day in hset:
                 a = acc[day]
                 if hit and hit_day <= day:
                     a[hit] += 1
                     a["R"].append((fill - entry) / risk)
+                    px, fx_ = fill, f_hit
                 else:
                     a["open"] += 1
                     a["R"].append((p - entry) / risk)
+                    px, fx_ = p, f
                 a["closes"].append(p)
+                if cost:
+                    a["net"].append(qty * unit * (px * fx_ - entry) - fees)
+                    a["net0"].append(qty * unit * (px - entry) - fees)
     out = {}
     for h in hs:
         a = acc[h]
@@ -1010,6 +1154,15 @@ def simulate_swing(pool, entry, stop, target, horizons=SWING_DAYS, replays=10000
             "p25_close": round(pct(srt, 0.25), 4), "p75_close": round(pct(srt, 0.75), 4),
             "p95_close": round(pct(srt, 0.95), 4), "r_at_target": round(r_t, 4),
         }
+        if cost and qty > 0:
+            net = sorted(a["net"])
+            avg = statistics.mean(net)
+            avg0 = statistics.mean(a["net0"])
+            max_loss = qty * unit * risk + fees
+            out[h]["account"] = {
+                "avg": round(avg, 2), "avg_without_fx": round(avg0, 2), "fx_part": round(avg - avg0, 2),
+                "fees": round(fees, 2), "p_green": round(sum(1 for x in net if x > 0) / replays, 4),
+                "avg_R": round(avg / max_loss, 3), "p5": round(pct(net, 0.05), 2), "p95": round(pct(net, 0.95), 2)}
     return out
 
 
@@ -1177,9 +1330,53 @@ def earnings_info(sym, ex, given, path, start, offline=False):
     return None
 
 
+def fx_pool_for(bars, history):
+    """The exchange rate's day-over-day move on each pool day (same order as
+    build_daily_pool), from [(date, rate)]; a missing date keeps the last rate."""
+    import bisect
+    if not history:
+        return None
+    dates = [d for d, _ in history]
+    rates = [r for _, r in history]
+
+    def rate(d):
+        i = bisect.bisect_right(dates, d) - 1
+        return rates[max(i, 0)]
+    return [rate(b["date"]) / rate(a["date"]) for a, b in zip(bars, bars[1:])]
+
+
+def swing_costs(entry, risk, cur, costs, fx=None, qty=None):
+    """-> (cost dict for simulate_swing, info for the report) or (None, warning)."""
+    acct = str(costs.get("account_currency") or "EUR")
+    fee = float(costs.get("fee_per_order") or 0)
+    same = acct == ("GBP" if cur == "GBp" else cur)
+    if same:
+        rate = 1.0
+    elif fx is None:
+        return None, "no %s exchange rate: the results in %s and the fees are left out (pass --fx RATE)" % (
+            markets.fx_pair(acct, cur), acct)
+    else:
+        rate = float(fx)
+    unit = rate / (100.0 if cur == "GBp" else 1.0)
+    if qty is None:
+        qty = trade_size(entry, risk, costs, unit)
+    info = {"account_currency": acct, "fx": None if same else rate, "pair": None if same else markets.fx_pair(acct, cur),
+            "qty": int(qty), "fee_per_order": fee, "fees": round(2 * fee, 2),
+            "position": round(qty * entry * unit, 2), "max_loss": round(qty * risk * unit + 2 * fee, 2),
+            "sized": "given" if costs.get("_qty_given") else "like trader-budget (max loss %s, budget %s)" % (
+                markets.money(float(costs.get("max_loss_per_trade_usd") or 0), acct),
+                markets.money(float(costs.get("budget") or 0), acct))}
+    if qty <= 0:
+        return None, "one share risks more than your max loss after fees: no size for the results in %s" % acct
+    return {"qty": int(qty), "unit": unit, "fees": 2 * fee}, info
+
+
 def swing_machine(text, plan, now_utc, horizons=SWING_DAYS, replays=10000, seed=19, vix_text=None,
-                  vix_mode="auto", earnings=None, macro=None, explore=False, source="yahoo", rng="2y"):
-    """Daily chart JSON + a swing plan -> the timemachine-swing.json document."""
+                  vix_mode="auto", earnings=None, macro=None, explore=False, source="yahoo", rng="2y",
+                  fx_text=None, costs=None, fx=None, qty=None):
+    """Daily chart JSON + a swing plan -> the timemachine-swing.json document.
+    fx_text: the Yahoo chart of the pair (EURUSD=X); costs: the trader-budget config
+    (account_currency, fee_per_order, sizing limits); fx/qty pin the rate / the size."""
     if not 1 <= replays <= 1000000:
         raise TMError("--replays must be between 1 and 1,000,000")
     hs = sorted(set(int(h) for h in horizons))
@@ -1236,18 +1433,47 @@ def swing_machine(text, plan, now_utc, horizons=SWING_DAYS, replays=10000, seed=
             warnings.append("no VIX data: the replays use the stock's own swings unscaled")
     scale = vol["scale"] if vol else 1.0
     sim_pool = scale_pool(pool, scale)
-    res = simulate_swing(sim_pool, entry, stop, target, hs, replays, seed)
+    cur = meta.get("currency") or plan["currency"]
+    costs = dict(COST_DEFAULTS) if costs is None else costs
+    acct = str(costs.get("account_currency") or "EUR")
+    fx_hist, fx_live = None, fx
+    if acct != ("GBP" if cur == "GBp" else cur) and fx_text:
+        try:
+            q = markets.parse_fx(fx_text, markets.fx_pair(acct, cur), cur)
+            fx_hist = q["history"]
+            if fx_live is None:
+                fx_live = q["rate"]
+        except markets.FXError as e:
+            warnings.append(str(e))
+    cost, cost_info = swing_costs(entry, risk, cur, costs, fx_live, qty)
+    if cost is None:
+        warnings.append(cost_info)
+        cost_info = None
+    fxp = fx_pool_for(bars, fx_hist) if (cost and fx_hist) else None
+    if cost and cost_info.get("fx") and fxp is None:
+        warnings.append("no exchange-rate history: the results in %s use today's rate throughout" % acct)
+    res = simulate_swing(sim_pool, entry, stop, target, hs, replays, seed, fxp, cost)
+    flat = simulate_swing(scale_pool(detrend(pool), scale), entry, stop, target, hs, replays, seed, fxp, cost)
+    m = drift_of(pool)
     start = datetime.date.fromisoformat(plan["date"]) if plan.get("date") else \
         datetime.date.fromisoformat(markets.market_status(ex, now_utc)["date"])
     rows = []
     for h in hs:
         r = dict(res[h])
         r["exit_by"] = markets.add_trading_days(ex, start, h).isoformat()
-        r["verdict"] = swing_verdict(r)
+        f = flat[h]
+        r["no_trend"] = {k: f[k] for k in ("p_target", "p_stop", "p_green", "avg_R")}
+        if f.get("account"):
+            r["no_trend"]["account_avg"] = f["account"]["avg"]
+            r["no_trend"]["account_avg_R"] = f["account"]["avg_R"]
+        r["trend_part_R"] = round(r["avg_R"] - f["avg_R"], 3)
+        # the verdict counts what lands in your account: after fees and the exchange rate
+        r["verdict"] = swing_verdict({"avg_R": r["account"]["avg_R"]} if r.get("account") else r)
+        r["verdict_no_trend"] = swing_verdict({"avg_R": f["account"]["avg_R"]} if f.get("account") else f)
         r["earnings_inside"] = bool(earnings and start.isoformat() < earnings["date"] <= r["exit_by"])
         r["macro_inside"] = [e for e in (macro or []) if start.isoformat() < str(e["date"]) <= r["exit_by"]]
         rows.append(r)
-    best = max(rows, key=lambda r: r["avg_R"])
+    best = max(rows, key=lambda r: r["account"]["avg_R"] if r.get("account") else r["avg_R"])
     atr = daily_atr(bars)
     doc = {
         "created_by": "trader-timemachine", "mode": "swing",
@@ -1260,6 +1486,9 @@ def swing_machine(text, plan, now_utc, horizons=SWING_DAYS, replays=10000, seed=
                  "entry_from": entry_from,
                  "start": start.isoformat(), "hold_days": plan.get("hold_days"), "from": raw.get("from")},
         "replays": replays, "seed": seed, "volatility": vol, "vol_scale": scale,
+        "costs": cost_info,
+        "trend": {"daily_pct": round(100 * (math.exp(m) - 1), 4), "yearly_pct": round(100 * (math.exp(252 * m) - 1), 1),
+                  "note": "the pool's average daily move; the no-trend replays take it out"},
         "horizons": rows, "best_days": best["days"],
         "earnings": earnings, "macro": macro or [],
         "warnings": warnings,
@@ -1312,8 +1541,34 @@ def swing_report(doc):
     lines.append("%-22s" % "price: 5 %" + "".join(_m(r["p5_close"], cur).rjust(w) for r in rows))
     lines.append("%-22s" % "price: median" + "".join(_m(r["median_close"], cur).rjust(w) for r in rows))
     lines.append("%-22s" % "price: 95 %" + "".join(_m(r["p95_close"], cur).rjust(w) for r in rows))
+    lines.append("%-22s" % "without trend: avg R" + "".join(("%+.3f" % r["no_trend"]["avg_R"]).rjust(w) for r in rows))
+    lines.append("%-22s" % "  trend's part" + "".join(("%+.3f" % r["trend_part_R"]).rjust(w) for r in rows))
+    ci = doc.get("costs")
+    if ci:
+        a = ci["account_currency"]
+        lines.append("%-22s" % ("in %s after fees" % a) + "".join(_m(r["account"]["avg"], a).rjust(w) for r in rows))
+        if ci.get("fx"):
+            lines.append("%-22s" % "  of that FX" + "".join(_m(r["account"]["fx_part"], a).rjust(w) for r in rows))
+        lines.append("%-22s" % "  in profit" + "".join(pc(r["account"]["p_green"]).rjust(w) for r in rows))
+        lines.append("%-22s" % "  avg R after costs" + "".join(("%+.3f" % r["account"]["avg_R"]).rjust(w) for r in rows))
+        lines.append("%-22s" % "  same, no trend" + "".join(
+            ("%+.3f" % r["no_trend"]["account_avg_R"]).rjust(w) for r in rows))
     lines.append("%-22s" % "verdict" + "".join(r["verdict"].rjust(w) for r in rows))
+    lines.append("%-22s" % "verdict, no trend" + "".join(r["verdict_no_trend"].rjust(w) for r in rows))
     lines.append("")
+    t = doc.get("trend")
+    if t:
+        lines.append("Past trend: %+.3f %% a day on average (%+.1f %% a year) in the drawn days. Without it the "
+                     "average R moves by the \"trend's part\" row: that much of the result only repeats the past "
+                     "climb or slide." % (t["daily_pct"], t["yearly_pct"]))
+    if ci:
+        a = ci["account_currency"]
+        lines.append("In %s: %d share%s (%s, sized %s), fees %s an order, %s a round trip%s. Verdicts use the "
+                     "result after fees%s." % (
+                         a, ci["qty"], "" if ci["qty"] == 1 else "s", _m(ci["position"], a), ci["sized"], _m(ci["fee_per_order"], a), _m(ci["fees"], a),
+                         (", rate from %s: %.6g %s per 1 %s, its daily moves drawn on the same days as the "
+                          "stock's" % (ci["pair"], ci["fx"], a, "GBP" if cur == "GBp" else cur)) if ci.get("fx") else "",
+                         " and the exchange rate" if ci.get("fx") else ""))
     lines.append("Reward:risk %g. Best holding period by average R: %d days." % (p["target_r"], doc["best_days"]))
     e = doc.get("earnings")
     if e:
@@ -1378,8 +1633,22 @@ def compute_swing(a):
     end = markets.add_trading_days(plan["exchange"], start, max(hs))
     macro = [e for e in markets.macro_between(start + datetime.timedelta(days=1), end, events,
                                               markets.regions_for(plan["symbol"]))]
+    costs = load_costs_config(a.config)
+    if a.fee is not None:
+        costs["fee_per_order"] = a.fee
+    if a.qty is not None:
+        costs["_qty_given"] = True
+    cur = markets.currency_of(plan["symbol"]) or "USD"
+    acct = str(costs.get("account_currency") or "EUR")
+    fx_text = None
+    if acct != ("GBP" if cur == "GBp" else cur):
+        pair = markets.fx_pair(acct, cur)
+        try:
+            fx_text = read_offline_daily(a.offline, pair, rng) if a.offline else fetch_daily(pair, rng)
+        except TMError:
+            fx_text = None
     return swing_machine(text, plan, now, hs, a.replays, a.seed, vix_text, a.vix, earn, macro, a.explore,
-                         source, rng)
+                         source, rng, fx_text, costs, a.fx, a.qty)
 
 
 def cmd_swing(a):
@@ -1414,7 +1683,18 @@ def compute(a):
         text, source = read_offline(a.offline, plan["symbol"]), "offline"
     else:
         text, source = fetch_chart(plan["symbol"]), "yahoo"
-    return time_machine(text, plan, now, a.replays, a.seed, a.window, a.until, source)
+    costs = load_costs_config(getattr(a, "config", None))
+    if getattr(a, "fee", None) is not None:
+        costs["fee_per_order"] = a.fee
+    fx = getattr(a, "fx", None)
+    acct = str(costs.get("account_currency") or "EUR")
+    if fx is None and acct != "USD" and not a.offline:
+        try:
+            fx = markets.fetch_fx(acct, "USD")["rate"]
+        except markets.FXError:
+            fx = None
+    return time_machine(text, plan, now, a.replays, a.seed, a.window, a.until, source, costs, fx,
+                        getattr(a, "qty", None))
 
 
 def cmd_run(a):
@@ -1471,6 +1751,10 @@ def main(argv=None):
         p.add_argument("--until", help="end each replay at this time (default 16:00, the close)")
         p.add_argument("--offline", metavar="FILE", help="a saved Yahoo chart JSON (.json or .json.gz), no network")
         p.add_argument("--now", help='pretend it is this time ("2026-10-19 10:15" New York, or ISO with Z)')
+        p.add_argument("--config", default="trader/config.json", help="your trader-budget rules: currency, fee, size")
+        p.add_argument("--qty", type=int, help="shares for the costs (default: sized like trader-budget)")
+        p.add_argument("--fee", type=float, help="fee per order in your currency (default fee_per_order, EUR 1)")
+        p.add_argument("--fx", type=float, help="your currency per 1 USD (default: Yahoo EURUSD=X)")
 
     p = sub.add_parser("run", help="replay the plan: 10,000 simulated sessions plus the history")
     common(p)
@@ -1493,7 +1777,11 @@ def main(argv=None):
     p.add_argument("--explore", action="store_true", help="also try other stops and targets")
     p.add_argument("--replays", type=int, default=10000)
     p.add_argument("--seed", type=int, default=19)
-    p.add_argument("--offline", metavar="DIR", help="saved daily charts <SYM>-2y1d.json and ^VIX-2y1d.json")
+    p.add_argument("--offline", metavar="DIR", help="saved daily charts <SYM>-2y1d.json, ^VIX-2y1d.json, EURUSD=X-2y1d.json")
+    p.add_argument("--config", default="trader/config.json", help="your trader-budget rules: currency, fee, size")
+    p.add_argument("--qty", type=int, help="shares for the results in your currency (default: sized like trader-budget)")
+    p.add_argument("--fee", type=float, help="fee per order in your currency (default: fee_per_order, EUR 1)")
+    p.add_argument("--fx", type=float, help="your currency per 1 unit of the stock's (default: Yahoo, e.g. EURUSD=X)")
     p.add_argument("--now", help='pretend it is this time ("2026-12-10 10:15" New York, or ISO with Z)')
     p.add_argument("--json", action="store_true")
     p.add_argument("--write", nargs="?", const="trader/timemachine-swing.json", metavar="PATH",

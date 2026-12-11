@@ -30,16 +30,26 @@ trading day if it is a weekday, and calendar_known says so.
 Macro dates (MACRO_EVENTS): Fed rate decisions from
 https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm and ECB rate
 decisions from https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html
-(both read 2026-12-10). Inflation release dates (US CPI, euro-area flash HICP)
-were not reachable from here: add them, or any other date, to
-trader/macro.json and every tool that reads macro dates picks them up:
+(both read 2026-12-10). Euro-area inflation (Eurostat's flash estimate and
+the final HICP, 11:00 Luxembourg) from Eurostat's release calendar,
+https://ec.europa.eu/eurostat/o/calendars/eventsIcal?theme=2&category=2
+(read 2026-12-11). US CPI dates are not built in: bls.gov turns automated
+requests away and FRED lists only past releases. Add them, or any other date,
+to trader/macro.json and every tool that reads macro dates picks them up:
   {"events": [{"date": "2027-01-13", "time": "08:30", "region": "US",
                "kind": "inflation", "name": "US CPI (December)"}]}
+
+Exchange rates (fetch_fx): Yahoo's currency pairs, e.g. EURUSD=X (dollars per
+euro). fx_rate() turns one into "account currency per 1 unit of the stock's
+currency" (per 1 GBP for London's pence).
 """
 
 import datetime
 import json
 import os
+import urllib.error
+import urllib.parse
+import urllib.request
 
 EPOCH = datetime.datetime(1970, 1, 1)
 CALENDAR_YEARS = (2026, 2027)
@@ -348,6 +358,15 @@ MACRO_EVENTS = [
      "name": "ECB rate decision"}
     for d in ("2026-12-17", "2027-02-04", "2027-03-18", "2027-04-29", "2027-06-10", "2027-07-22",
               "2027-09-09", "2027-10-28", "2027-12-16")
+] + [
+    # Eurostat: euro-area inflation, 11:00 Luxembourg (= Frankfurt time)
+    {"date": d, "time": "11:00", "tz": "Frankfurt", "region": "EU", "kind": "inflation", "name": n}
+    for d, n in [(d, "Euro-area inflation, flash estimate") for d in (
+        "2027-01-06", "2027-02-02", "2027-03-02", "2027-04-01", "2027-05-03", "2027-06-01", "2027-07-01",
+        "2027-08-03", "2027-09-01", "2027-10-01", "2027-11-04", "2027-12-01")] +
+    [(d, "Euro-area inflation (HICP), final") for d in (
+        "2026-12-17", "2027-01-19", "2027-02-24", "2027-03-17", "2027-04-19", "2027-05-20", "2027-06-17",
+        "2027-07-19", "2027-08-18", "2027-09-17", "2027-10-19", "2027-11-17", "2027-12-17")]
 ]
 MACRO_COVERS = "2026-12-10 to 2027-12-31"
 
@@ -380,7 +399,7 @@ def macro_between(start, end, events=None, regions=None):
     for e in (MACRO_EVENTS if events is None else events):
         if a <= str(e["date"]) <= b and (not regions or e.get("region") in regions):
             out.append(e)
-    return out
+    return sorted(out, key=lambda e: (str(e["date"]), str(e.get("time") or "")))
 
 
 def regions_for(sym):
@@ -388,3 +407,78 @@ def regions_for(sym):
     the ECB too for euro-area listings."""
     ex = exchange_of(sym)
     return ("US", "EU") if ex in ("XETRA", "EURONEXT") else ("US",) if ex == "NYSE" else ("US", "EU", "UK", "JP")
+
+
+# ---------------------------------------------------------------- exchange rates
+
+FX_HOSTS = ("query2", "query1")
+UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
+
+
+class FXError(Exception):
+    pass
+
+
+def fx_pair(account, currency):
+    """Yahoo's pair for the rate: EUR account, USD stock -> EURUSD=X. Pence trade as GBP."""
+    cur = "GBP" if currency == "GBp" else currency
+    return "%s%s=X" % (account, cur)
+
+
+def fx_rate(pair_price, currency):
+    """EURUSD=X 1.08 (dollars per euro) -> 0.9259 euro per dollar: account per 1 unit
+    of the stock's currency (per 1 GBP for pence; trader-budget divides by 100)."""
+    if not pair_price or pair_price <= 0:
+        raise FXError("no exchange rate")
+    return 1.0 / float(pair_price)
+
+
+def _fx_get(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def fetch_fx(account, currency, getter=None, rng="1d"):
+    """The live rate from Yahoo: {"rate", "pair", "pair_price", "time", "source"}.
+    rate is account currency per 1 unit of currency (1.0 when they match).
+    With rng (e.g. "2y") the result also has "history": [(date, rate)] of daily closes."""
+    if account == ("GBP" if currency == "GBp" else currency):
+        return {"rate": 1.0, "pair": None, "pair_price": 1.0, "time": None, "source": "same currency"}
+    pair = fx_pair(account, currency)
+    get = getter or _fx_get
+    last = None
+    for host in FX_HOSTS:
+        url = "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=%s&interval=1d" % (
+            host, urllib.parse.quote(pair), rng)
+        try:
+            text = get(url)
+            break
+        except urllib.error.HTTPError as e:
+            last = "HTTP %s" % e.code
+        except (urllib.error.URLError, OSError) as e:
+            last = str(getattr(e, "reason", e))
+    else:
+        raise FXError("could not get %s from Yahoo (%s): pass --fx RATE" % (pair, last))
+    return parse_fx(text, pair, currency)
+
+
+def parse_fx(text, pair, currency):
+    try:
+        res = json.loads(text)["chart"]["result"][0]
+        meta = res.get("meta") or {}
+    except (ValueError, KeyError, TypeError, IndexError):
+        raise FXError("Yahoo returned no chart for %s" % pair)
+    price = meta.get("regularMarketPrice")
+    if not isinstance(price, (int, float)) or price <= 0:
+        raise FXError("Yahoo has no price for %s" % pair)
+    t = meta.get("regularMarketTime")
+    out = {"rate": round(fx_rate(price, currency), 8), "pair": pair, "pair_price": float(price),
+           "time": utc_of(t).strftime("%Y-%m-%dT%H:%M:%SZ") if t else None, "source": "yahoo"}
+    closes = ((((res.get("indicators") or {}).get("quote") or [{}])[0]) or {}).get("close") or []
+    hist = {}
+    for ts, c in zip(res.get("timestamp") or [], closes):
+        if ts and c:
+            hist[utc_of(ts).date().isoformat()] = 1.0 / float(c)
+    out["history"] = sorted(hist.items())
+    return out

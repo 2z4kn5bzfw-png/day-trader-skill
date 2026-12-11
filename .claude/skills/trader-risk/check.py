@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Pre-trade risk check for trader-risk. Standard library only, no network.
+"""Pre-trade risk check for trader-risk. Standard library only; the only network
+call is the exchange rate (Yahoo, e.g. EURUSD=X) when your account is not in dollars.
 
 Reads the proposed orders (trader/orders.json) and checks every one against
 your rules (trader/config.json), your account (trader/portfolio.json),
@@ -54,6 +55,12 @@ What blocks an entry (on top):
   pdt           only with "pdt_guard": true: 3 day trades already in the last
                 5 business days (a 4th would trip the old pattern-day-trader rule)
 
+Account currency: "account_currency" (default EUR) is the currency of your
+limits, your cash and the money amounts in the report. The broker's orders
+and prices are in dollars, so they are converted at the live rate (pass --fx
+RATE, EUR per 1 USD, to pin it). "fee_per_order" (default 1) is paid on the
+buy and on the sell: both count in the loss at the stop.
+
 Exit code 0 when every order passes, 1 when any order is blocked.
 The verdicts go to trader/state/risk.json with a fingerprint of each order,
 so trader-broker only shows an order as ready if THIS exact order passed today.
@@ -67,13 +74,16 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import markets  # noqa: E402  exchange rates (a copy is in each skill that needs one)
+
 DEFAULTS = {
     "budget": None, "cash_buffer_pct": 10, "max_position_pct": 75, "max_order_usd": 4000,
     "min_order_usd": 5, "max_loss_per_trade_usd": 50, "max_daily_loss_usd": 150, "max_trades_per_day": 3,
     "max_orders_per_day": 10, "min_reward_risk": 1.0, "require_stop": True,
     "no_entries_before": "09:45", "no_entries_after": "15:30", "flat_by": "15:55",
     "paper": True, "blocked": [], "allow_options": False, "allow_margin": False, "allow_short": False,
-    "pdt_guard": False,
+    "pdt_guard": False, "account_currency": "EUR", "fee_per_order": 1.0,
 }
 ALPACA_FIELDS = ("symbol", "side", "qty", "notional", "type", "time_in_force", "limit_price",
                  "stop_price", "trail_price", "trail_percent", "extended_hours", "client_order_id",
@@ -282,8 +292,9 @@ def _f(x):
         return None
 
 
-def money(x):
-    return "$" + "{:,.2f}".format(float(x)).replace(".00", "")
+def money(x, cur="USD"):
+    sign = markets.CURRENCY_SIGNS.get(cur or "USD", (cur or "") + " ")
+    return sign + "{:,.2f}".format(float(x)).replace(".00", "")
 
 
 def _cent(x):
@@ -295,9 +306,9 @@ def _p(x):
     return "%.2f" % float(x)
 
 
-def account(cfg, portfolio, prices):
-    """Starting account: cash and position values. No portfolio = a fresh
-    account funded with the budget."""
+def account(cfg, portfolio, prices, unit=1.0, cur="USD"):
+    """Starting account: cash and position values, in the account currency (dollar
+    prices times unit). No portfolio = a fresh account funded with the budget."""
     warnings = []
     if portfolio is None:
         budget = _f(cfg.get("budget"))
@@ -318,11 +329,11 @@ def account(cfg, portfolio, prices):
             n = sum(_f(l.get("shares")) or 0 for l in p.get("lots", []))
         shares[t] = shares.get(t, 0) + n
         if prices.get(t):
-            values[t] = shares[t] * prices[t]
+            values[t] = shares[t] * prices[t] * unit
         else:
             basis = sum(_f(l.get("cost")) or 0 for l in p.get("lots", []))
             values[t] = basis
-            warnings.append("no price for %s: valued at its cost basis %s" % (t, money(basis)))
+            warnings.append("no price for %s: valued at its cost basis %s" % (t, money(basis, cur)))
     return {"cash": cash, "shares": shares, "values": values}, warnings
 
 
@@ -370,18 +381,32 @@ def day_trades(state, today):
 
 # ---------------------------------------------------------------- the check
 
-def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=None, price_times=None):
+def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=None, price_times=None, fx=None):
     """Pure function. Returns {"results": [...], "pass": n, "block": n, "warnings": [...]}.
 
     now          naive UTC (default: the real clock); its New York date is "today"
-    price_times  {SYM: naive UTC time of that price}; None = every price counts as fresh"""
+    price_times  {SYM: naive UTC time of that price}; None = every price counts as fresh
+    fx           account currency per 1 USD (needed unless account_currency is USD)"""
     c = dict(DEFAULTS)
     c.update(cfg or {})
     prices = {str(k).upper(): float(v) for k, v in (prices or {}).items() if _f(v)}
     now_utc = now or parse_now(None)
     now_et = to_eastern(now_utc)
     today = today or now_et.date().isoformat()
-    acct, top_warn = account(c, portfolio, prices)
+    cur = str(c.get("account_currency") or "USD")
+    if cur == "USD":
+        unit = 1.0
+    elif fx is None or float(fx) <= 0:
+        raise RiskError("your limits are in %s and the orders in dollars: no exchange rate (check.py fetches "
+                        "%s from Yahoo; offline pass --fx RATE, %s per 1 USD)" % (cur, markets.fx_pair(cur, "USD"), cur))
+    else:
+        unit = float(fx)
+    fees = round(2 * float(c.get("fee_per_order") or 0), 2)
+
+    def M(x):
+        return money(x, cur)
+
+    acct, top_warn = account(c, portfolio, prices, unit, cur)
     blocked = {str(b).upper() for b in c.get("blocked") or []}
     done_today = placed_today(state, today)
     count_today = len(done_today)
@@ -510,6 +535,9 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         elif q:
             if ref:
                 value = q * ref
+        usd_value = value
+        if value is not None:
+            value = value * unit         # from here on: the account currency
 
         # entry or exit
         held = acct["shares"].get(sym, 0.0)
@@ -533,10 +561,10 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         if value is not None:
             if value < float(c.get("min_order_usd") or 0) - CENT:
                 later.append("size: %s is under your %s minimum order"
-                             % (money(value), money(c["min_order_usd"])))
+                             % (M(value), M(c["min_order_usd"])))
             if c.get("max_order_usd") and value > float(c["max_order_usd"]) + CENT:
                 later.append("size: %s is over your %s max order"
-                             % (money(value), money(c["max_order_usd"])))
+                             % (M(value), M(c["max_order_usd"])))
 
         # account effects, simulated in order
         cash = acct["cash"]
@@ -546,15 +574,15 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             after_cash = cash - value
             if after_cash < -CENT and not c.get("allow_margin"):
                 later.append("cash: needs %s but only %s cash; that would be margin (borrowed money)"
-                             % (money(value), money(cash)))
+                             % (M(value), M(cash)))
             elif after_cash < buffer_usd - CENT:
                 later.append("cash: leaves %s cash, under your %s%% buffer of %s"
-                             % (money(max(after_cash, 0)), _pct(c["cash_buffer_pct"]), money(buffer_usd)))
+                             % (M(max(after_cash, 0)), _pct(c["cash_buffer_pct"]), M(buffer_usd)))
             pos_after = held_value + value
             limit = total * float(c.get("max_position_pct") or 100) / 100.0
             if total > 0 and pos_after > limit + CENT:
                 later.append("position: %s would be %s, %.1f%% of the %s account, over your %s%% cap"
-                             % (sym, money(pos_after), 100.0 * pos_after / total, money(total),
+                             % (sym, M(pos_after), 100.0 * pos_after / total, M(total),
                                 _pct(c["max_position_pct"])))
         if side == "sell" and sym and kind == "entry":
             if q is not None:
@@ -593,12 +621,14 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 else:
                     risk_c = int(round(abs(ref - stop) * 100))
                     risk_ps = risk_c / 100.0
-                    shares = q if q is not None else ((value or 0) / ref)
-                    max_loss = round(shares * risk_ps, 2)
+                    shares = q if q is not None else ((usd_value or 0) / ref)
+                    max_loss = round(shares * risk_ps * unit + (fees if shares else 0), 2)
                     cap = _f(c.get("max_loss_per_trade_usd"))
                     if cap and max_loss > cap + CENT:
-                        later.append("loss: %s shares x %s risk a share = %s at the stop, over your %s max loss "
-                                     "per trade" % (_num(shares), _p(risk_ps), money(max_loss), money(cap)))
+                        later.append("loss: %s shares x %s risk a share%s%s = %s at the stop, over your %s max loss "
+                                     "per trade" % (_num(shares), _p(risk_ps),
+                                                    (" ($ x %.4f)" % unit) if unit != 1.0 else "",
+                                                    (" + %s fees" % M(fees)) if fees else "", M(max_loss), M(cap)))
                     min_rr = _f(c.get("min_reward_risk"))
                     if target:
                         if (long and target <= ref + CENT) or (not long and target >= ref - CENT):
@@ -617,8 +647,8 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 used = loss_today + batch_loss
                 if used + max_loss > daily + CENT:
                     later.append("daily loss: %s already at risk today plus %s for this one = %s, over your %s "
-                                 "daily loss limit" % (money(used), money(max_loss), money(used + max_loss),
-                                                       money(daily)))
+                                 "daily loss limit" % (M(used), M(max_loss), M(used + max_loss),
+                                                       M(daily)))
             cap_t = int(c.get("max_trades_per_day") or 0)
             if cap_t and len(entries_today) + batch_entries >= cap_t:
                 later.append("trades: %d entries placed today plus %d passed earlier in this batch, your limit "
@@ -633,14 +663,14 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                             % (_p(ref), REF_WORDS.get(ref_from, ref_from), _p(stop),
                                _p(target) if target else "none", _p(risk_ps)))
                 info.append("max loss %s%s, reward:risk %s%s"
-                            % (money(max_loss), (" (limit %s)" % money(c["max_loss_per_trade_usd"]))
+                            % (M(max_loss), (" (limit %s)" % M(c["max_loss_per_trade_usd"]))
                                if _f(c.get("max_loss_per_trade_usd")) else "",
                                ("%.2f" % rr) if rr is not None else "n/a",
                                (" (min %s)" % _num(c["min_reward_risk"])) if _f(c.get("min_reward_risk")) else ""))
             if daily or cap_t:
                 info.append("today before this: %d of %s trades, %s of %s daily loss"
                             % (len(entries_today) + batch_entries, cap_t or "unlimited",
-                               money(loss_today + batch_loss), money(daily) if daily else "no limit on"))
+                               M(loss_today + batch_loss), M(daily) if daily else "no limit on"))
 
         # duplicates and the daily order limit
         key = (sym, side)
@@ -671,20 +701,21 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                     acct["values"][sym] = acct["values"].get(sym, 0.0) + value
                 if q is not None:
                     acct["shares"][sym] = held + q
-                elif ref and value is not None:
-                    acct["shares"][sym] = held + value / ref
+                elif ref and usd_value is not None:
+                    acct["shares"][sym] = held + usd_value / ref
             elif side == "sell":
                 if value is not None:
                     acct["cash"] += value
                     acct["values"][sym] = max(acct["values"].get(sym, 0.0) - value, 0.0)
                 if q is not None:
                     acct["shares"][sym] = held - q
-                elif ref and value is not None:
-                    acct["shares"][sym] = held - value / ref
+                elif ref and usd_value is not None:
+                    acct["shares"][sym] = held - usd_value / ref
         results.append({
             "index": i, "symbol": sym, "side": side, "kind": kind,
             "amount": money(_f(notional) or 0) if notional is not None else ("%s shares" % qty),
-            "value_usd": round(value, 2) if value is not None else None,
+            "value_usd": round(usd_value, 2) if usd_value is not None else None,
+            "value": round(value, 2) if value is not None else None,
             "entry_ref": round(ref, 2) if ref else None, "entry_ref_from": ref_from,
             "stop": stop, "target": target, "risk_per_share": risk_ps, "max_loss": max_loss,
             "reward_risk": rr, "fingerprint": fingerprint(o), "verdict": verdict,
@@ -700,6 +731,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         "block": sum(1 for r in results if r["verdict"] == "BLOCK"),
         "warnings": top_warn,
         "cash_after": round(acct["cash"], 2),
+        "account_currency": cur, "fx": None if unit == 1.0 else unit, "fees_per_trade": fees,
         "today": {"orders_placed": count_today, "entries_placed": len(entries_today),
                   "loss_at_risk": round(loss_today, 2), "day_trades_5d": pdt_n if c.get("pdt_guard") else None},
     }
@@ -732,12 +764,18 @@ def report(res):
             lines.append("        ~ " + x)
     lines.append("")
     lines.append("%d passed, %d blocked at %s New York. Cash after the passed orders: %s (%s account)."
-                 % (res["pass"], res["block"], res["now_new_york"], money(res["cash_after"]),
+                 % (res["pass"], res["block"], res["now_new_york"],
+                    money(res["cash_after"], res.get("account_currency", "USD")),
                     "paper" if res["paper"] else "LIVE"))
     if res["block"]:
         lines.append("Blocked orders do not go to the broker. Fix the order or your rules, then check again.")
     else:
         lines.append("Every order passed. trader-broker still asks you yes or no for each one.")
+    if res.get("fx"):
+        lines.append("Dollar amounts converted at %.4f %s per 1 USD%s." % (
+            res["fx"], res["account_currency"], (", fees %s a trade counted in the loss"
+                                                 % money(res["fees_per_trade"], res["account_currency"]))
+            if res.get("fees_per_trade") else ""))
     lines.append("Education and tooling, not financial advice.")
     return "\n".join(lines)
 
@@ -777,6 +815,7 @@ def main(argv=None):
     ap.add_argument("--today", help="YYYY-MM-DD (default: today in New York)")
     ap.add_argument("--out", default="trader/state/risk.json", help="where the verdicts are recorded")
     ap.add_argument("--no-write", action="store_true", help="do not record the verdicts")
+    ap.add_argument("--fx", type=float, help="account currency per 1 USD (default: fetched from Yahoo)")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
@@ -792,7 +831,14 @@ def main(argv=None):
         pdoc = read_json(a.prices, "prices", required=False) or {}
         prices, times = load_prices(pdoc)
         state = read_json(a.state, "broker state", required=False)
-        res = check(orders, cfg, portfolio, prices, state, a.today, now, times)
+        fx = a.fx
+        acur = str(dict(DEFAULTS, **cfg).get("account_currency") or "USD")
+        if fx is None and acur != "USD":
+            try:
+                fx = markets.fetch_fx(acur, "USD")["rate"]
+            except markets.FXError as e:
+                raise RiskError(str(e))
+        res = check(orders, cfg, portfolio, prices, state, a.today, now, times, fx)
         if pdoc.get("as_of"):
             res["prices_as_of"] = pdoc["as_of"]
         if not a.no_write:

@@ -488,8 +488,9 @@ def render_macro(events, now, days=14):
         out.append("  %s %s %-10s %-4s %s%s" % (
             e["date"], (e.get("time") or "").rjust(5), (e.get("tz") or ""), e.get("region") or "", e["name"],
             ("  <- " + when) if when else ""))
-    if not any(e.get("kind") == "inflation" for e in events):
-        out.append("  (inflation dates are not built in: add US CPI / euro HICP to trader/macro.json)")
+    if not any(e.get("kind") == "inflation" and e.get("region") == "US" for e in events):
+        out.append("  (US CPI dates are not built in: bls.gov turns automated requests away; add them to "
+                   "trader/macro.json)")
     return out
 
 

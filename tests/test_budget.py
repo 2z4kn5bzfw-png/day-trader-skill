@@ -9,7 +9,9 @@ from _load import load, ROOT, FIX, skill_dir
 
 size = load("trader-budget", "size")
 
-CFG = os.path.join(skill_dir("trader-budget"), "config.example.json")
+# the dollar-account rules the reel was built on (config.example.json is EUR since v2.1)
+CFG = os.path.join(FIX, "trader-budget", "config-usd.json")
+EXAMPLE = os.path.join(skill_dir("trader-budget"), "config.example.json")
 PLAN = os.path.join(FIX, "trader-budget", "plan-tsla.json")
 TARGETS = os.path.join(skill_dir("trader-budget"), "targets.example.json")
 TOP5 = os.path.join(FIX, "trader-budget", "berkshire-q2-2026-top5.json")
@@ -25,11 +27,11 @@ CONTRACT_CFG = {
     "no_entries_before": "09:45", "no_entries_after": "15:30", "flat_by": "15:55",
     "fractional": False, "broker": "alpaca", "paper": True, "blocked": [],
     "allow_options": False, "allow_margin": False, "allow_short": False, "pdt_guard": False,
-    "sec_user_agent": "Your Name you@example.com",
+    "sec_user_agent": "Your Name you@example.com", "account_currency": "EUR", "fee_per_order": 1.0,
 }
 # v1's rules, for the weights mode tests
 V1 = {"budget": 5000, "cash_buffer_pct": 10, "max_position_pct": 25, "max_order_usd": 2000, "min_order_usd": 5,
-      "fractional": True, "paper": True, "blocked": []}
+      "fractional": True, "paper": True, "blocked": [], "account_currency": "USD", "fee_per_order": 0}
 
 
 def cfg(**over):
@@ -77,8 +79,11 @@ class TheReel(unittest.TestCase):
     """$5,000, 10% buffer, $50 max loss, TSLA risk 5.86 -> 8 shares, $2,913.44, max loss $46.88."""
 
     def test_config_example_is_the_contract(self):
-        with open(CFG) as fh:
+        with open(EXAMPLE) as fh:
             self.assertEqual(json.load(fh), CONTRACT_CFG)
+        with open(CFG) as fh:
+            usd = json.load(fh)
+        self.assertEqual(usd, dict(CONTRACT_CFG, account_currency="USD", fee_per_order=0))
 
     def test_tsla_is_8_shares_bound_by_the_max_loss(self):
         s = size.size_trade(plan(), cfg(), today=TODAY)

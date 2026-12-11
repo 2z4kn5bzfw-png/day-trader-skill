@@ -11,7 +11,7 @@ from _load import load, ROOT, FIX, skill_dir
 check = load("trader-risk", "check")
 ticket = load("trader-broker", "ticket")
 
-CFG_PATH = os.path.join(skill_dir("trader-budget"), "config.example.json")
+CFG_PATH = os.path.join(FIX, "trader-budget", "config-usd.json")   # the dollar-account rules
 TSLA_PATH = os.path.join(FIX, "trader-risk", "orders-tsla.json")
 V1_ORDERS_PATH = os.path.join(FIX, "trader-risk", "orders-reel.json")
 NOW = "2026-10-19 10:15"
@@ -22,7 +22,8 @@ QUOTE_TIME = datetime.datetime(2026, 10, 19, 14, 52, 13)   # Yahoo's TSLA quote 
 # v1's rules with every day-trade check switched off: the long-term checks still hold
 V1 = {"budget": 5000, "cash_buffer_pct": 10, "max_position_pct": 25, "max_order_usd": 2000, "min_order_usd": 5,
       "max_orders_per_day": 10, "require_stop": False, "no_entries_before": None, "no_entries_after": None,
-      "max_trades_per_day": 0, "max_daily_loss_usd": 0, "max_loss_per_trade_usd": 0, "min_reward_risk": 0}
+      "max_trades_per_day": 0, "max_daily_loss_usd": 0, "max_loss_per_trade_usd": 0, "min_reward_risk": 0,
+      "account_currency": "USD"}
 
 
 def at(text):

@@ -33,7 +33,7 @@ def run(mod, argv):
 
 
 def budget_cfg(**over):
-    with open(os.path.join(skill_dir("trader-budget"), "config.example.json")) as fh:
+    with open(os.path.join(FIX, "trader-budget", "config-usd.json")) as fh:   # a dollar account
         c = json.load(fh)
     c.update(over)
     return c
@@ -214,15 +214,16 @@ class NewsMacro(unittest.TestCase):
         now = DT(2026, 12, 10, 14, 0)
         self.assertEqual(news.macro_window(["AAPL"], now, 14, NOFILE), [])
         ev = news.macro_window(["SAP.DE"], now, 14, NOFILE)
-        self.assertEqual([e["name"] for e in ev], ["ECB rate decision"])
+        self.assertEqual([e["name"] for e in ev], ["Euro-area inflation (HICP), final", "ECB rate decision"])
         self.assertEqual(len(news.macro_window(["AAPL"], now, 60, NOFILE)), 1)  # Fed 2027-01-27
 
     def test_render_macro(self):
         now = DT(2026, 12, 16, 14, 0)
         lines = news.render_macro(news.macro_window(["SAP.DE"], now, 14, NOFILE), now)
-        self.assertIn("ECB rate decision", lines[1])
-        self.assertIn("tomorrow", lines[1])
-        self.assertIn("inflation dates are not built in", lines[-1])
+        self.assertIn("Euro-area inflation (HICP), final", lines[1])
+        self.assertIn("ECB rate decision", lines[2])
+        self.assertIn("tomorrow", lines[2])
+        self.assertIn("US CPI dates are not built in", lines[-1])
         self.assertIn("nothing", news.render_macro([], now)[1])
 
     def test_yahoo_symbol(self):

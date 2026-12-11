@@ -92,6 +92,24 @@ python3 "${CLAUDE_SKILL_DIR}/timemachine.py" swing --symbol SAP.DE --stop 220 --
   date it says the date is unknown.
 - **Macro dates.** Fed and ECB decisions (built in, see markets.py) and
   anything in `trader/macro.json` that falls inside a window are listed.
+- **In euros, after fees.** The replays are per share; on top the report
+  sizes the trade like trader-budget (your `trader/config.json`; `--qty N`
+  overrides), takes off `fee_per_order` twice (default EUR 1 on the buy and
+  EUR 1 on the sell, `--fee` overrides) and shows the average result in EUR,
+  the share in profit after fees and the average R after costs. For a stock
+  in another currency the exchange rate (EURUSD=X, EURJPY=X ... from Yahoo,
+  `--fx` pins today's) is drawn on the same past days as the stock, and the
+  row "of that FX" is the part of the result that came from the currency.
+  The verdict uses the result after fees and the exchange rate.
+- **Without the trend.** Every holding period runs a second time on the same
+  days with the pool's average daily move taken out. "without trend: avg R"
+  and "trend's part" show how much of the result only repeats the stock's
+  past climb (or slide); "verdict, no trend" is the verdict without it. Tell
+  the user when an edge disappears without the trend: then it rests only on
+  the past going on.
+- **Macro dates** also include euro-area inflation (Eurostat flash estimate
+  and final HICP). US CPI dates are not built in (bls.gov blocks automated
+  requests): add them to `trader/macro.json`.
 - **`--explore`** also tries the stop at 0.75x, 1x and 1.5x its distance and
   targets from 1R to 3R on the same replays (2,000 each) and lists the five
   best by average profit a share. Tell the user when another stop, target or
@@ -170,6 +188,9 @@ grid). A live in-progress bar is never used.
    verdict line and any line under it exactly as printed. Say the seed.
 4. If the verdict is a coin flip or close to break-even, say so plainly. Do
    not dress it up. If the history and the replays disagree, say that too.
+   Pass on the two lines under the average R: the replays without the past
+   trend (how much of the result is only the trend) and the costs (shares,
+   EUR 1 a fee each way, the average R after fees in your currency).
 5. Say once that this is built from the last 60 days and is not a prediction.
    Earnings, news and halts can do things those 60 days never did. Check
    `/trader-news` for the stock before going on.

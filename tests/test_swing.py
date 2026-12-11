@@ -191,7 +191,8 @@ class Swing(unittest.TestCase):
         doc = swing("SAP.DE", "pct:5", "2R", "--earnings", "2026-12-22", "--macro", "/nonexistent/m.json")
         inside = [r["earnings_inside"] for r in doc["horizons"]]
         self.assertEqual(inside, [False, True, True])
-        self.assertEqual([e["date"] for e in doc["macro"]], ["2026-12-17"])
+        self.assertEqual([(e["date"], e["kind"]) for e in doc["macro"]],
+                         [("2026-12-17", "inflation"), ("2026-12-17", "rates"), ("2027-01-06", "inflation")])
         code, out, _ = run("swing", "--symbol", "SAP.DE", "--stop", "pct:5", "--target", "2R", "--offline", DIR,
                            "--now", NOW, "--replays", "500", "--earnings", "2026-12-22", "--macro", NOFILE)
         self.assertEqual(code, 0)
