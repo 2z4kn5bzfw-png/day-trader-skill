@@ -1,0 +1,20 @@
+# Large, liquid ETFs that trade on Xetra in euros, 14 Yahoo Finance tickers. One SYMBOL|Name a line.
+# Picked 2026-12-11: big funds on MSCI World, FTSE All-World, MSCI ACWI, S&P 500, STOXX Europe 600,
+# EURO STOXX 50, DAX, MSCI Emerging Markets and Nasdaq 100. Each ticker was checked against Yahoo's
+# daily chart that day (fund name, EUR, Xetra) and trades at least EUR 2.5 million a day (median of
+# 3 months). Funds close or change tickers: refresh from time to time.
+# acc = reinvests dividends, dist = pays them out. An ETF has no earnings dates.
+EUNL.DE|iShares Core MSCI World (acc)
+XDWD.DE|Xtrackers MSCI World (acc)
+VWCE.DE|Vanguard FTSE All-World (acc)
+SXR8.DE|iShares Core S&P 500 (acc)
+VUSA.DE|Vanguard S&P 500 (dist)
+EXSA.DE|iShares STOXX Europe 600 (dist)
+SXRT.DE|iShares Core EURO STOXX 50 (acc)
+EXS1.DE|iShares Core DAX (acc)
+IS3N.DE|iShares Core MSCI Emerging Markets IMI (acc)
+XMME.DE|Xtrackers MSCI Emerging Markets (acc)
+SXRV.DE|iShares Nasdaq 100 (acc)
+EQQQ.DE|Invesco EQQQ Nasdaq-100 (dist)
+IUSQ.DE|iShares MSCI ACWI (acc)
+XDEW.DE|Xtrackers S&P 500 Equal Weight (acc)

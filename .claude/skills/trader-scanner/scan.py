@@ -52,6 +52,7 @@ orb       Opening-range breakouts, 5-minute bars. The range is the first
 
 Index watchlists (watchlists/*.txt, refresh them from time to time):
     python3 scan.py daily --index dax40        # also mdax, eurostoxx50, nikkei225
+    python3 scan.py daily --index xetra-etfs   # 14 big ETFs on Xetra (MSCI World, S&P 500 ...)
     python3 scan.py daily --watchlist watchlists/nikkei225.txt --min-volume 500000
 With --index the price and volume floors default to 0 (index members are
 liquid, and prices are in EUR, GBp or JPY). Non-US tickers keep their
@@ -91,7 +92,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import markets  # noqa: E402  exchanges, clocks and calendars (a copy is in each skill that needs one)
 
 WATCHLISTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "watchlists")
-INDEXES = ("dax40", "mdax", "eurostoxx50", "nikkei225")
+INDEXES = ("dax40", "mdax", "eurostoxx50", "nikkei225", "xetra-etfs")
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 YAHOO_HOSTS = ("https://query2.finance.yahoo.com", "https://query1.finance.yahoo.com")

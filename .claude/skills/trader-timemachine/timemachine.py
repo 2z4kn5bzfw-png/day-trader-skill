@@ -367,7 +367,22 @@ def pct(a, q):
 # ---------------------------------------------------------------- costs, currency, trend
 
 COST_DEFAULTS = {"budget": 5000, "cash_buffer_pct": 10, "max_position_pct": 75, "max_order_usd": 4000,
-                 "max_loss_per_trade_usd": 50, "account_currency": "EUR", "fee_per_order": 1.0}
+                 "max_loss_per_trade_usd": 50, "account_currency": "EUR", "fee_per_order": 1.0,
+                 "fractional": False}
+
+
+def fmt_qty(q):
+    """3 -> "3", 0.927690 -> "0.92769" (fractional shares, up to 6 decimals)."""
+    q = float(q or 0)
+    if abs(q - round(q)) < 1e-9:
+        return "%d" % int(round(q))
+    return ("%.6f" % q).rstrip("0").rstrip(".")
+
+
+def _qty(q):
+    """A share count for the JSON: int when whole, else 6 decimals."""
+    q = float(q)
+    return int(round(q)) if abs(q - round(q)) < 1e-9 else round(q, 6)
 
 
 def load_costs_config(path):
@@ -385,9 +400,10 @@ def load_costs_config(path):
 
 
 def trade_size(entry, risk, cfg, unit):
-    """Whole shares the way trader-budget sizes them: the smallest of max loss
+    """Shares the way trader-budget sizes them: the smallest of max loss
     (after both fees), position cap, max order and cash after the buffer and
-    the buy fee. unit = account currency per 1 unit of the price."""
+    the buy fee. unit = account currency per 1 unit of the price. Whole shares,
+    or fractions rounded down to 6 decimals with "fractional": true."""
     fee = float(cfg.get("fee_per_order") or 0)
     budget = float(cfg.get("budget") or 0)
     caps = []
@@ -400,7 +416,11 @@ def trade_size(entry, risk, cfg, unit):
         caps.append(float(cfg["max_order_usd"]) / (entry * unit))
     if budget:
         caps.append(max(0.0, budget * (1 - float(cfg.get("cash_buffer_pct") or 0) / 100.0) - fee) / (entry * unit))
-    return int(min(caps) + 1e-9) if caps else 0
+    if not caps:
+        return 0
+    if cfg.get("fractional"):
+        return math.floor(min(caps) * 1e6 + 1e-6) / 1e6
+    return int(min(caps) + 1e-9)
 
 
 def detrend(pool):
@@ -765,7 +785,7 @@ def intraday_costs(plan, mc, costs, fx, qty=None):
         return None, "one share risks more than your max loss after fees: no size for the costs"
     fees_r = 2 * fee / (qty * risk * rate)
     avg = mc["avg_R"] * qty * risk * rate - 2 * fee
-    return {"account_currency": acct, "fx": None if acct == "USD" else rate, "qty": int(qty),
+    return {"account_currency": acct, "fx": None if acct == "USD" else rate, "qty": _qty(qty),
             "fee_per_order": fee, "fees": round(2 * fee, 2), "fees_R": round(fees_r, 3),
             "avg_R_after_fees": round(mc["avg_R"] - fees_r, 3), "avg_after_fees": round(avg, 2),
             "position": round(qty * plan["entry"] * rate, 2)}, None
@@ -909,9 +929,9 @@ def report(doc):
     ci = doc.get("costs")
     if ci:
         a = ci["account_currency"]
-        lines.append("  Costs: %d share%s (%s), fees %s an order = %s a round trip = %.3fR. Average R after fees "
+        lines.append("  Costs: %s share%s (%s), fees %s an order = %s a round trip = %.3fR. Average R after fees "
                      "%+.3f, about %s a trade%s." % (
-                         ci["qty"], "" if ci["qty"] == 1 else "s", markets.money(ci["position"], a),
+                         fmt_qty(ci["qty"]), "" if ci["qty"] == 1 else "s", markets.money(ci["position"], a),
                          markets.money(ci["fee_per_order"], a),
                          markets.money(ci["fees"], a), ci["fees_R"], ci["avg_R_after_fees"],
                          markets.money(ci["avg_after_fees"], a),
@@ -1361,14 +1381,14 @@ def swing_costs(entry, risk, cur, costs, fx=None, qty=None):
     if qty is None:
         qty = trade_size(entry, risk, costs, unit)
     info = {"account_currency": acct, "fx": None if same else rate, "pair": None if same else markets.fx_pair(acct, cur),
-            "qty": int(qty), "fee_per_order": fee, "fees": round(2 * fee, 2),
+            "qty": _qty(qty), "fee_per_order": fee, "fees": round(2 * fee, 2),
             "position": round(qty * entry * unit, 2), "max_loss": round(qty * risk * unit + 2 * fee, 2),
             "sized": "given" if costs.get("_qty_given") else "like trader-budget (max loss %s, budget %s)" % (
                 markets.money(float(costs.get("max_loss_per_trade_usd") or 0), acct),
                 markets.money(float(costs.get("budget") or 0), acct))}
     if qty <= 0:
         return None, "one share risks more than your max loss after fees: no size for the results in %s" % acct
-    return {"qty": int(qty), "unit": unit, "fees": 2 * fee}, info
+    return {"qty": float(qty), "unit": unit, "fees": 2 * fee}, info
 
 
 def swing_machine(text, plan, now_utc, horizons=SWING_DAYS, replays=10000, seed=19, vix_text=None,
@@ -1393,6 +1413,9 @@ def swing_machine(text, plan, now_utc, horizons=SWING_DAYS, replays=10000, seed=
     if len(bars) < SWING_MIN_BARS:
         raise TMError("only %d daily bars of %s in the data; the swing replay needs at least %d (about two years)"
                       % (len(bars), sym, SWING_MIN_BARS))
+    etf = str(meta.get("instrumentType") or "").upper() == "ETF"
+    if etf:
+        earnings = None          # a fund has no earnings dates of its own
     raw = plan["raw"]
     last = bars[-1]
     live = meta.get("regularMarketPrice")
@@ -1480,7 +1503,8 @@ def swing_machine(text, plan, now_utc, horizons=SWING_DAYS, replays=10000, seed=
         "created_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), "source": source,
         "data": {"symbol": msym or sym, "interval": "1d", "range": rng, "bars": len(bars), "from": bars[0]["date"],
                  "to": last["date"], "last_close": round(last["c"], 4), "currency": meta.get("currency") or plan["currency"],
-                 "exchange": ex, "atr14": round(atr, 4) if atr else None},
+                 "exchange": ex, "atr14": round(atr, 4) if atr else None,
+                 "instrument": "ETF" if etf else (meta.get("instrumentType") or None)},
         "plan": {"symbol": sym, "side": "buy", "entry": round(entry, 4), "stop": round(stop, 4),
                  "target": round(target, 4), "risk_per_share": round(risk, 4), "target_r": round((target - entry) / risk, 3),
                  "entry_from": entry_from,
@@ -1498,7 +1522,7 @@ def swing_machine(text, plan, now_utc, horizons=SWING_DAYS, replays=10000, seed=
     }
     if atr:
         doc["plan"]["stop_atr"] = round(risk / atr, 2)
-    if earnings is None:
+    if earnings is None and not etf:
         warnings.append("next earnings date unknown: pass --earnings YYYY-MM-DD or add it to trader/earnings.json"
                         + ("" if ex == "NYSE" else " (no free source for non-US listings here)"))
     if explore:
@@ -1563,14 +1587,17 @@ def swing_report(doc):
                      "climb or slide." % (t["daily_pct"], t["yearly_pct"]))
     if ci:
         a = ci["account_currency"]
-        lines.append("In %s: %d share%s (%s, sized %s), fees %s an order, %s a round trip%s. Verdicts use the "
+        lines.append("In %s: %s share%s (%s, sized %s), fees %s an order, %s a round trip%s. Verdicts use the "
                      "result after fees%s." % (
-                         a, ci["qty"], "" if ci["qty"] == 1 else "s", _m(ci["position"], a), ci["sized"], _m(ci["fee_per_order"], a), _m(ci["fees"], a),
+                         a, fmt_qty(ci["qty"]), "" if ci["qty"] == 1 else "s", _m(ci["position"], a), ci["sized"], _m(ci["fee_per_order"], a), _m(ci["fees"], a),
                          (", rate from %s: %.6g %s per 1 %s, its daily moves drawn on the same days as the "
                           "stock's" % (ci["pair"], ci["fx"], a, "GBP" if cur == "GBp" else cur)) if ci.get("fx") else "",
                          " and the exchange rate" if ci.get("fx") else ""))
     lines.append("Reward:risk %g. Best holding period by average R: %d days." % (p["target_r"], doc["best_days"]))
     e = doc.get("earnings")
+    if doc["data"].get("instrument") == "ETF":
+        lines.append("An ETF (a fund that holds a whole index): no earnings dates of its own, but the big companies "
+                     "inside it still report and can move it.")
     if e:
         inside = [r["days"] for r in rows if r["earnings_inside"]]
         lines.append("Earnings %s%s: %s." % (e["date"], " (estimated: %s)" % e["basis"] if e.get("estimated") else "",
@@ -1636,6 +1663,8 @@ def compute_swing(a):
     costs = load_costs_config(a.config)
     if a.fee is not None:
         costs["fee_per_order"] = a.fee
+    if a.fractional:
+        costs["fractional"] = True
     if a.qty is not None:
         costs["_qty_given"] = True
     cur = markets.currency_of(plan["symbol"]) or "USD"
@@ -1686,6 +1715,8 @@ def compute(a):
     costs = load_costs_config(getattr(a, "config", None))
     if getattr(a, "fee", None) is not None:
         costs["fee_per_order"] = a.fee
+    if getattr(a, "fractional", False):
+        costs["fractional"] = True
     fx = getattr(a, "fx", None)
     acct = str(costs.get("account_currency") or "EUR")
     if fx is None and acct != "USD" and not a.offline:
@@ -1752,7 +1783,10 @@ def main(argv=None):
         p.add_argument("--offline", metavar="FILE", help="a saved Yahoo chart JSON (.json or .json.gz), no network")
         p.add_argument("--now", help='pretend it is this time ("2026-10-19 10:15" New York, or ISO with Z)')
         p.add_argument("--config", default="trader/config.json", help="your trader-budget rules: currency, fee, size")
-        p.add_argument("--qty", type=int, help="shares for the costs (default: sized like trader-budget)")
+        p.add_argument("--qty", type=float, help="shares for the costs, fractions allowed (default: sized like "
+                       "trader-budget)")
+        p.add_argument("--fractional", action="store_true", help="size in fractions of a share (6 decimals), "
+                       "like \"fractional\": true")
         p.add_argument("--fee", type=float, help="fee per order in your currency (default fee_per_order, EUR 1)")
         p.add_argument("--fx", type=float, help="your currency per 1 USD (default: Yahoo EURUSD=X)")
 
@@ -1779,7 +1813,10 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=19)
     p.add_argument("--offline", metavar="DIR", help="saved daily charts <SYM>-2y1d.json, ^VIX-2y1d.json, EURUSD=X-2y1d.json")
     p.add_argument("--config", default="trader/config.json", help="your trader-budget rules: currency, fee, size")
-    p.add_argument("--qty", type=int, help="shares for the results in your currency (default: sized like trader-budget)")
+    p.add_argument("--qty", type=float, help="shares for the results in your currency, fractions allowed "
+                   "(default: sized like trader-budget)")
+    p.add_argument("--fractional", action="store_true", help="size in fractions of a share (6 decimals), "
+                   "like \"fractional\": true in the config")
     p.add_argument("--fee", type=float, help="fee per order in your currency (default: fee_per_order, EUR 1)")
     p.add_argument("--fx", type=float, help="your currency per 1 unit of the stock's (default: Yahoo, e.g. EURUSD=X)")
     p.add_argument("--now", help='pretend it is this time ("2026-12-10 10:15" New York, or ISO with Z)')

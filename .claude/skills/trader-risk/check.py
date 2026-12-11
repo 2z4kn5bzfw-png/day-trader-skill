@@ -59,7 +59,8 @@ Account currency: "account_currency" (default EUR) is the currency of your
 limits, your cash and the money amounts in the report. The broker's orders
 and prices are in dollars, so they are converted at the live rate (pass --fx
 RATE, EUR per 1 USD, to pin it). "fee_per_order" (default 1) is paid on the
-buy and on the sell: both count in the loss at the stop.
+buy and on the sell: both count in the loss at the stop, and each comes out
+of your cash (the buy's fee counts in the cash and buffer check).
 
 Exit code 0 when every order passes, 1 when any order is blocked.
 The verdicts go to trader/state/risk.json with a fingerprint of each order,
@@ -402,6 +403,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
     else:
         unit = float(fx)
     fees = round(2 * float(c.get("fee_per_order") or 0), 2)
+    fee = float(c.get("fee_per_order") or 0)    # paid on every order, out of cash
 
     def M(x):
         return money(x, cur)
@@ -571,10 +573,10 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         total = cash + sum(acct["values"].values())
         buffer_usd = total * float(c.get("cash_buffer_pct") or 0) / 100.0
         if value is not None and side == "buy" and kind == "entry":
-            after_cash = cash - value
+            after_cash = cash - value - fee
             if after_cash < -CENT and not c.get("allow_margin"):
-                later.append("cash: needs %s but only %s cash; that would be margin (borrowed money)"
-                             % (M(value), M(cash)))
+                later.append("cash: needs %s%s but only %s cash; that would be margin (borrowed money)"
+                             % (M(value), (" + %s fee" % M(fee)) if fee else "", M(cash)))
             elif after_cash < buffer_usd - CENT:
                 later.append("cash: leaves %s cash, under your %s%% buffer of %s"
                              % (M(max(after_cash, 0)), _pct(c["cash_buffer_pct"]), M(buffer_usd)))
@@ -697,7 +699,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 batch_loss += max_loss or 0.0
             if side == "buy":
                 if value is not None:
-                    acct["cash"] -= value
+                    acct["cash"] -= value + fee
                     acct["values"][sym] = acct["values"].get(sym, 0.0) + value
                 if q is not None:
                     acct["shares"][sym] = held + q
@@ -705,7 +707,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                     acct["shares"][sym] = held + usd_value / ref
             elif side == "sell":
                 if value is not None:
-                    acct["cash"] += value
+                    acct["cash"] += value - fee
                     acct["values"][sym] = max(acct["values"].get(sym, 0.0) - value, 0.0)
                 if q is not None:
                     acct["shares"][sym] = held - q
@@ -732,6 +734,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         "warnings": top_warn,
         "cash_after": round(acct["cash"], 2),
         "account_currency": cur, "fx": None if unit == 1.0 else unit, "fees_per_trade": fees,
+        "fee_per_order": fee,
         "today": {"orders_placed": count_today, "entries_placed": len(entries_today),
                   "loss_at_risk": round(loss_today, 2), "day_trades_5d": pdt_n if c.get("pdt_guard") else None},
     }
@@ -763,9 +766,11 @@ def report(res):
         for x in r["warnings"]:
             lines.append("        ~ " + x)
     lines.append("")
-    lines.append("%d passed, %d blocked at %s New York. Cash after the passed orders: %s (%s account)."
+    lines.append("%d passed, %d blocked at %s New York. Cash after the passed orders: %s%s (%s account)."
                  % (res["pass"], res["block"], res["now_new_york"],
                     money(res["cash_after"], res.get("account_currency", "USD")),
+                    (", order fees of %s each taken off" % money(res["fee_per_order"], res["account_currency"]))
+                    if res.get("fee_per_order") else "",
                     "paper" if res["paper"] else "LIVE"))
     if res["block"]:
         lines.append("Blocked orders do not go to the broker. Fix the order or your rules, then check again.")

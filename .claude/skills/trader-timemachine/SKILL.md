@@ -59,6 +59,7 @@ python3 "${CLAUDE_SKILL_DIR}/timemachine.py" swing --symbol AAPL --stop pct:4 --
 python3 "${CLAUDE_SKILL_DIR}/timemachine.py" swing --symbol 7203.T --stop pct:5 --target 2R --days 10
 python3 "${CLAUDE_SKILL_DIR}/timemachine.py" swing                                    # trader/plan.json with hold_days
 python3 "${CLAUDE_SKILL_DIR}/timemachine.py" swing --symbol SAP.DE --stop 220 --target 250 --explore --write
+python3 "${CLAUDE_SKILL_DIR}/timemachine.py" swing --symbol EUNL.DE --stop pct:3 --target 2R --fractional  # an ETF
 ```
 
 - **Holding periods.** Without `--days` (and without a plan's `hold_days`)
@@ -94,7 +95,8 @@ python3 "${CLAUDE_SKILL_DIR}/timemachine.py" swing --symbol SAP.DE --stop 220 --
   anything in `trader/macro.json` that falls inside a window are listed.
 - **In euros, after fees.** The replays are per share; on top the report
   sizes the trade like trader-budget (your `trader/config.json`; `--qty N`
-  overrides), takes off `fee_per_order` twice (default EUR 1 on the buy and
+  overrides, fractions allowed; `--fractional` or `"fractional": true` sizes
+  in fractions of a share like Trade Republic), takes off `fee_per_order` twice (default EUR 1 on the buy and
   EUR 1 on the sell, `--fee` overrides) and shows the average result in EUR,
   the share in profit after fees and the average R after costs. For a stock
   in another currency the exchange rate (EURUSD=X, EURJPY=X ... from Yahoo,

@@ -53,7 +53,9 @@ The limits, the cash and every money amount in the report are in
 orders and prices are in dollars, so check.py fetches the EURUSD=X rate from
 Yahoo and converts (`--fx 0.92` pins it, EUR per 1 USD). `fee_per_order`
 (default EUR 1) is paid on the buy and on the sell: both count in the loss at
-the stop, the same way trader-budget sizes. A dollar account:
+the stop, the same way trader-budget sizes, and each one comes out of your
+cash: the buy's fee counts in the cash and buffer check, and "Cash after the
+passed orders" has every fee taken off. A dollar account:
 `"account_currency": "USD", "fee_per_order": 0`.
 
 ## Entries and exits

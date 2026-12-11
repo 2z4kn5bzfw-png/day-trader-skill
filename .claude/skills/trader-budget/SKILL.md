@@ -57,12 +57,21 @@ another day is refused: make a new one with trader-exit.
   the euro 5 % weaker or stronger by the exit. Pass it on: a stronger euro
   shrinks a dollar gain and deepens a dollar loss.
 - A dollar account still works: `"account_currency": "USD", "fee_per_order": 0`.
+- **Fractional shares (optional).** Trade Republic sells fractions of a share.
+  `--fractional` (or `"fractional": true` in the config) sizes in fractions,
+  rounded DOWN to 6 decimals so the max loss is never crossed: 0.92769 APP
+  where whole shares say "one share is too much", or 21.428571 CBK.DE instead
+  of 21. A bracket order (entry, stop and target in one) takes whole shares,
+  so a fractional size is "sized only": no order is written; at the broker you
+  buy by amount and set the stop yourself. `--whole-shares` overrides a config
+  that says `true`. Off by default.
 - trader-broker's broker trades US stocks only, so a non-US plan is sized but
   no order is written: say so, and suggest logging it with trader-journal.
 
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/size.py" --plan trader/plan.json            # rate from Yahoo
 python3 "${CLAUDE_SKILL_DIR}/size.py" --plan trader/plan.json --fx 0.92  # pin EUR per 1 USD
+python3 "${CLAUDE_SKILL_DIR}/size.py" --plan trader/plan.json --fractional   # fractions of a share
 ```
 
 ## What it reads and writes
@@ -97,8 +106,9 @@ If `trader/config.json` does not exist, copy `config.example.json` into
 python3 "${CLAUDE_SKILL_DIR}/size.py" --write
 ```
 
-Whole shares only: Alpaca takes no fractions in a bracket order. The size is
-the smallest of four limits:
+Whole shares by default: Alpaca takes no fractions in a bracket order
+(`--fractional` sizes in fractions instead, see above). The size is the
+smallest of four limits:
 
 | limit | shares |
 | --- | --- |

@@ -14,7 +14,10 @@ checks the order and trader-broker asks you yes or no.
     python3 size.py --limit 364.00 --write           # a limit order at 364.00
     python3 size.py --now "2026-10-19 10:15" --json  # pin the clock (New York time)
 
-How many shares. Whole shares only: Alpaca takes no fractions in a bracket.
+How many shares. Whole shares by default: Alpaca takes no fractions in a
+bracket. With --fractional (or "fractional": true) the same limits give
+fractions rounded down to 6 decimals, as Trade Republic sells them; a
+fraction is sized only (no bracket order is written).
 
     shares = floor of the smallest of
       max loss       max_loss_per_trade_usd / risk per share (entry minus stop)
@@ -337,7 +340,33 @@ FX_MOVES = (-0.05, 0.05)   # the euro (your account currency) 5 % weaker / stron
 
 # ---------------------------------------------------------------- plan mode (the default)
 
-def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=None, fx=None):
+FRACTION_PLACES = 6     # Trade Republic and most fractional brokers: up to 6 decimals
+
+
+def shares_frac(usd, per_share):
+    """Fractional shares that fit in usd at per_share, rounded DOWN to 6 decimals
+    (never up: one millionth more could cross your max loss)."""
+    u, p = float(usd), float(per_share)
+    if p <= 0 or u <= 0:
+        return 0.0
+    k = 10 ** FRACTION_PLACES
+    return math.floor(u / p * k + 1e-6) / float(k)
+
+
+def fmt_qty(q):
+    """3 -> "3", 0.123400 -> "0.1234", 2.5 -> "2.5" (up to 6 decimals)."""
+    q = float(q or 0)
+    if abs(q - round(q)) < 1e-9:
+        return "%d" % int(round(q))
+    return ("%.6f" % q).rstrip("0").rstrip(".")
+
+
+def shares_word(q):
+    return "share" if abs(float(q or 0) - 1) < 1e-9 else "shares"
+
+
+def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=None, fx=None,
+               fractional=None):
     """Pure function: one plan + your rules -> the sizing (a dict). qty may be 0.
 
     limit  the limit price for a limit order (None = market)
@@ -346,6 +375,9 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     today  New York date (YYYY-MM-DD); a plan for another day is refused (a swing
            plan is good until its exit_by)
     fx     account currency per 1 unit of the plan's currency (per 1 GBP for pence)
+
+    fractional  True: shares may be fractions (6 decimals, rounded down), as Trade
+           Republic allows; None: the config's "fractional" (default false)
 
     Fees: fee_per_order (account currency, default EUR 1) is paid on the buy and on
     the sell, so the max loss at the stop includes both and the cash limit the buy's."""
@@ -412,13 +444,16 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
                                 sym, cur, acct, markets.fx_pair(acct, cur), acct, "GBP" if cur == "GBp" else cur))
         unit = float(fx) / (100.0 if cur == "GBp" else 1.0)
 
-    fit = shares_for if unit == 1.0 else shares_fx
+    frac = bool(c.get("fractional")) if fractional is None else bool(fractional)
+    fit = shares_frac if frac else (shares_for if unit == 1.0 else shares_fx)
 
     def M(x):
         return money(x, acct)
 
     def px(x):
-        return _price(x) if unit == 1.0 else "%s (%s)" % (markets.money(x, cur), M(x * unit))
+        if unit == 1.0:
+            return _price(x) if cur == "USD" else markets.money(x, cur)
+        return "%s (%s)" % (markets.money(x, cur), M(x * unit))
 
     cash_buffer = round(budget * buf_pct / 100.0, 2)
     available = budget - cash_buffer
@@ -450,14 +485,18 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
                    ("%s = %s, minus the %s buy fee / %s" % (cash_note, M(available), M(fee), px(ref)))})
 
     qty = max(0, min(l["shares"] for l in limits))
+    whole = abs(qty - round(qty)) < 1e-9
     bound = [l["name"] for l in limits if l["shares"] == qty]
     for l in limits:
         l["binds"] = l["name"] == bound[0]
     cost = round(qty * ref * unit, 2)
-    loss = round(qty * risk_c / 100.0 * unit + (fees if qty else 0), 2)
+    loss = round(qty * risk * unit + (fees if qty else 0), 2)
     refusal = None
     if qty == 0:
-        if bound[0] == "max loss":
+        if bound[0] == "max loss" and frac:
+            refusal = ("your %s max loss does not even cover the %s fees. No order."
+                       % (M(max_loss), M(fees)))
+        elif bound[0] == "max loss":
             refusal = ("one share risks %s (entry %s minus stop %s)%s, more than your %s max loss per trade. "
                        "No order. Skip this trade, or plan a closer stop with trader-exit."
                        % (M(risk * unit), px(ref), px(stop), (" plus %s fees" % M(fees)) if fees else "",
@@ -470,11 +509,16 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
                    "would block it. No order. Skip it, or make a new plan with trader-exit."
                    % (reward_c / float(risk_c), _price(target), _price(ref), _price(stop), _num(c["min_reward_risk"])))
     elif cost < float(c.get("min_order_usd") or 0) - 0.005:
-        refusal = ("%d share%s of %s is %s, under your %s minimum order. No order."
-                   % (qty, "" if qty == 1 else "s", sym, M(cost), M(c["min_order_usd"])))
+        refusal = ("%s %s of %s is %s, under your %s minimum order. No order."
+                   % (fmt_qty(qty), shares_word(qty), sym, M(cost), M(c["min_order_usd"])))
     elif markets.exchange_of(sym) != "NYSE":
         refusal = ("sized only: trader-broker's broker trades US stocks, so no order is written for %s. "
                    "Use the size with your own broker, or log it with trader-journal." % sym)
+    elif not whole:
+        refusal = ("sized only: %s shares is a fraction, and a bracket order (entry, stop and target in "
+                   "one) takes whole shares, so no order is written. At a broker that sells fractions "
+                   "(Trade Republic: buy by amount, about %s) set the stop yourself, or log it with "
+                   "trader-journal." % (fmt_qty(qty), M(cost)))
     return {
         "symbol": sym, "side": "buy", "setup": plan.get("setup", ""), "date": plan.get("date"),
         "entry_time": plan.get("entry_time", ""), "entry_plan": round_cent(entry_plan),
@@ -482,7 +526,8 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
         "risk_per_share": risk, "reward_risk": round(reward_c / float(risk_c), 2),
         "stop_label": plan.get("stop_label", ""), "target_label": plan.get("target_label", ""),
         "budget": budget, "cash_buffer_pct": buf_pct, "cash_buffer": cash_buffer, "cash_available": available,
-        "max_loss_per_trade_usd": max_loss, "limits": limits, "qty": qty, "bound_by": bound[0],
+        "max_loss_per_trade_usd": max_loss, "limits": limits, "qty": qty if frac else int(qty),
+        "fractional": frac, "bound_by": bound[0],
         "cost": cost, "max_loss": loss,
         "flat_by": None if swing else (plan.get("flat_by") or c.get("flat_by")),
         "order_type": "limit" if limit is not None else "market", "refusal": refusal,
@@ -540,18 +585,22 @@ def plan_report(s, order, notes=()):
 
     def M(x):
         return money(x, acct)
+    cur = s.get("currency") or "USD"
+
+    def P(x):
+        return _price(x) if cur == "USD" else markets.money(x, cur)
     setup = SETUP_WORDS.get(s["setup"], s["setup"] or "setup")
-    lines.append("%s buy, %s, entry %s%s" % (s["symbol"], setup, _price(s["entry_plan"]),
+    lines.append("%s buy, %s, entry %s%s" % (s["symbol"], setup, P(s["entry_plan"]),
                                             (" at " + s["entry_time"]) if s["entry_time"] else ""))
-    lines.append("Stop %s%s. Target %s%s." % (_price(s["stop"]), (": " + s["stop_label"]) if s["stop_label"] else "",
-                                             _price(s["target"]),
+    lines.append("Stop %s%s. Target %s%s." % (P(s["stop"]), (": " + s["stop_label"]) if s["stop_label"] else "",
+                                             P(s["target"]),
                                              (": " + s["target_label"]) if s["target_label"] else ""))
     for n in notes:
         lines.append(n)
     src = {"plan": "the plan's entry", "price": "the latest price, above the plan's entry",
            "limit": "your limit price"}[s["entry_from"]]
     lines.append("Sized at %s (%s). Risk %s a share (entry %s minus stop %s). Reward:risk %.2f."
-                 % (_price(s["entry"]), src, _price(s["risk_per_share"]), _price(s["entry"]), _price(s["stop"]),
+                 % (P(s["entry"]), src, P(s["risk_per_share"]), P(s["entry"]), P(s["stop"]),
                     s["reward_risk"]))
     if s.get("fx"):
         lines.append("Prices in %s; your limits in %s at %s %s per 1 %s." % (
@@ -564,9 +613,10 @@ def plan_report(s, order, notes=()):
         lines.append("Swing plan: hold up to %s trading days%s." % (
             s.get("hold_days") or "?", (", out by the close on %s" % s["exit_by"]) if s.get("exit_by") else ""))
     lines.append("")
-    lines.append("Limits (whole shares; the smallest one wins):")
+    lines.append("Limits (%s; the smallest one wins):" % (
+        "fractional shares, 6 decimals rounded down" if s.get("fractional") else "whole shares"))
     for l in s["limits"]:
-        lines.append("  %-13s %-58s %3d shares%s" % (l["name"], l["how"], l["shares"],
+        lines.append("  %-13s %-58s %3s shares%s" % (l["name"], l["how"], fmt_qty(l["shares"]),
                                                       "  <- binds" if l["binds"] else ""))
     lines.append("")
     sized_only = order is None and s["qty"] > 0 and str(s["refusal"] or "").startswith("sized only")
@@ -580,7 +630,7 @@ def plan_report(s, order, notes=()):
         lines.append("Education and tooling, not financial advice.")
         return "\n".join(lines)
     lines += size_lines(s)
-    lines.append("A stop is an order, not a promise: in a fast market it can fill below %s." % _price(s["stop"]))
+    lines.append("A stop is an order, not a promise: in a fast market it can fill below %s." % P(s["stop"]))
     lines.append("")
     lines.append("Proposed bracket order (place_stock_order arguments, nothing has been placed):")
     how = "limit %s" % order["limit_price"] if order["type"] == "limit" else "market"
@@ -605,13 +655,16 @@ def size_lines(s):
     if s.get("fx"):
         cur = s["currency"]
         unit = s["fx"] / (100.0 if cur == "GBp" else 1.0)
-        out = ["Size: %d shares of %s = %s (%s) at %s. Max loss at the stop: %d x %s%s = %s."
-               % (s["qty"], s["symbol"], m(s["cost"]), markets.money(s["qty"] * s["entry"], cur),
-                  markets.money(s["entry"], cur), s["qty"], m(s["risk_per_share"] * unit), fee_txt, m(s["max_loss"]))]
+        out = ["Size: %s %s of %s = %s (%s) at %s. Max loss at the stop: %s x %s%s = %s."
+               % (fmt_qty(s["qty"]), shares_word(s["qty"]), s["symbol"], m(s["cost"]),
+                  markets.money(s["qty"] * s["entry"], cur), markets.money(s["entry"], cur), fmt_qty(s["qty"]),
+                  m(s["risk_per_share"] * unit), fee_txt, m(s["max_loss"]))]
     else:
-        out = ["Size: %d shares of %s = %s at %s. Max loss at the stop: %d x %s%s = %s."
-               % (s["qty"], s["symbol"], m(s["cost"]), _price(s["entry"]), s["qty"], _price(s["risk_per_share"]),
-                  fee_txt, m(s["max_loss"]))]
+        cur = s.get("currency") or "USD"
+        P = (lambda x: _price(x)) if cur == "USD" else (lambda x: markets.money(x, cur))  # noqa: E731
+        out = ["Size: %s %s of %s = %s at %s. Max loss at the stop: %s x %s%s = %s."
+               % (fmt_qty(s["qty"]), shares_word(s["qty"]), s["symbol"], m(s["cost"]), P(s["entry"]),
+                  fmt_qty(s["qty"]), P(s["risk_per_share"]), fee_txt, m(s["max_loss"]))]
     fe = s.get("fx_effect") or []
     if fe:
         out.append("Exchange rate (%s per %s), result in %s after fees:" % (
@@ -975,7 +1028,8 @@ def run_plan(a, cfg):
             notes.append("Exchange rate from Yahoo: %s %s (%s per 1 %s = %.6g)%s." % (
                 q["pair"], q["pair_price"], acct, "GBP" if cur == "GBp" else cur, fx,
                 (", as of " + q["time"]) if q.get("time") else ""))
-    s = size_trade(plan, cfg, a.budget, limit, price, cash, today, fx)
+    frac = True if a.fractional else (False if a.whole_shares else None)
+    s = size_trade(plan, cfg, a.budget, limit, price, cash, today, fx, frac)
     order = bracket_order(s)
     if order and a.write:
         src = "trader/plan.json (%s %s %s)" % (s["symbol"], s["setup"] or "plan", s["date"] or today)
@@ -1051,15 +1105,20 @@ def main(argv=None):
     g.add_argument("--weights", help="inline weights: AAPL=22.04,AXP=17.14")
     g.add_argument("--targets", help="a weights file: {\"weights\": [{\"ticker\", \"weight\"}]}")
     g.add_argument("--top", type=int, help="keep only the N biggest weights")
-    g.add_argument("--whole-shares", action="store_true", help="whole shares only (needs --prices)")
+    ap.add_argument("--fractional", action="store_true", help="allow fractions of a share (6 decimals), as "
+                    "Trade Republic does; same as \"fractional\": true in the config")
+    g.add_argument("--whole-shares", action="store_true", help="whole shares only (weights mode needs "
+                   "--prices); in plan mode it overrides \"fractional\": true")
     g.add_argument("--cents", action="store_true", help="size to the cent instead of whole dollars")
     a = ap.parse_args(argv)
     try:
         cfg = load_config(a.config)
         if a.weights or a.targets:
             return run_weights(a, cfg)
-        if a.top or a.whole_shares or a.cents:
-            raise SizeError("--top, --whole-shares and --cents work with --weights or --targets")
+        if a.top or a.cents:
+            raise SizeError("--top and --cents work with --weights or --targets")
+        if a.fractional and a.whole_shares:
+            raise SizeError("--fractional and --whole-shares contradict each other: pick one")
         return run_plan(a, cfg)
     except SizeError as e:
         print("size.py: %s" % e, file=sys.stderr)

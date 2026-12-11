@@ -12,7 +12,7 @@ description: >-
   "what is breaking out", "opening range breakouts", "scan for bull flags",
   "oversold stocks", "pre-market scan", "build my watchlist", "what should I
   look at today", or at the start of a trading day before /trader-news.
-argument-hint: "[universe | daily | orb] [--at HH:MM] [--index dax40|mdax|eurostoxx50|nikkei225]"
+argument-hint: "[universe | daily | orb] [--at HH:MM] [--index dax40|mdax|eurostoxx50|nikkei225|xetra-etfs]"
 ---
 
 # trader-scanner
@@ -61,6 +61,25 @@ JPY); pass `--min-price` / `--min-volume` to set them. Each stock's daily
 bars are dated on its own exchange's calendar, and today's bar waits for
 that exchange's close. The opening-range scan (`orb`) knows the NYSE session
 only and refuses non-US tickers.
+
+## ETF watchlist: big ETFs on Xetra
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/scan.py" daily --index xetra-etfs
+```
+
+`watchlists/xetra-etfs.txt` holds 14 large, liquid ETFs (funds that hold a
+whole index) traded on Xetra in euros: MSCI World (EUNL.DE, XDWD.DE), FTSE
+All-World (VWCE.DE), MSCI ACWI (IUSQ.DE), S&P 500 (SXR8.DE, VUSA.DE, equal
+weight XDEW.DE), STOXX Europe 600 (EXSA.DE), EURO STOXX 50 (SXRT.DE), DAX
+(EXS1.DE), Emerging Markets (IS3N.DE, XMME.DE) and Nasdaq 100 (SXRV.DE,
+EQQQ.DE). Each was checked on 2026-12-11 against Yahoo (fund name, EUR,
+Xetra) and trades at least EUR 2.5 million a day. ETFs move more calmly than
+single stocks, so the daily rules fire less often; on many days the list
+shows no setups. A fund quoted in euros that holds US or world stocks still
+carries the dollar inside its price: the replays see that in its history.
+trader-timemachine `swing` and trader-budget work with these tickers (an ETF
+has no earnings dates; the report says so instead of warning).
 
 ## What it reads and writes
 
